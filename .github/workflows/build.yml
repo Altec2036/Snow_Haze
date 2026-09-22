@@ -7,15 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       stage:
-        description: 'SMARTIO_MAX_STAGE (1=readonly, 2=mechanism, 3=panic-proof, 4=window)'
+        description: 'SMARTIO_MAX_STAGE (0=IOKit probe only, 1=readonly, 2=mechanism, 3=panic-proof, 4=window)'
         required: false
-        default: '1'
+        default: '0'
 
 jobs:
   build-plugin:
     runs-on: macos-14
     env:
-      STAGE: ${{ github.event.inputs.stage || '1' }}
+      STAGE: ${{ github.event.inputs.stage || '0' }}
 
     steps:
       - name: Checkout Snow_Haze
@@ -23,7 +23,6 @@ jobs:
 
       - name: Select Xcode & show SDK
         run: |
-          # Use latest available Xcode on the runner
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
@@ -46,8 +45,6 @@ jobs:
           mkdir -p /tmp/smartio_inc
           ln -sfn "$LB" /tmp/smartio_inc/libjailbreak
 
-          # xpc_private.h stub — private Apple SPI, not in SDK
-          # DO NOT create /tmp/lbstub/xpc/ — it shadows the real SDK <xpc/xpc.h>
           mkdir -p /tmp/lbstub
           cat > /tmp/lbstub/xpc_private.h << 'STUB'
           #ifndef XPC_PRIVATE_STUB_H
@@ -69,34 +66,48 @@ jobs:
         run: |
           set -e
           ARCH="-arch arm64 -miphoneos-version-min=15.0"
-          COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I $INC_TMP -I /tmp/lbstub -I $LB -I $CHOma -I plugin"
 
           echo "=== Stage gate: SMARTIO_MAX_STAGE=$STAGE ==="
 
-          echo "[1/4] Compiling firmware stage + bootstrap + proof (C)"
-          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_fw_stage.c    -o fw_stage.o
-          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_bootstrap.c   -o bootstrap.o
-          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_proof.c       -o proof.o
+          if [ "$STAGE" = "0" ]; then
+            echo "=== Stage 0: IOKit probe only — no libjailbreak needed ==="
+            COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I plugin"
 
-          echo "[2/4] Compiling plugin entry (ObjC)"
-          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
+            echo "[1/2] Compiling Stage 0 probe (ObjC)"
+            clang -c $COMMON -DSMARTIO_MAX_STAGE=0 -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
 
-          echo "[3/4] Linking exploit dylib"
-          # -undefined dynamic_lookup: resolve libjailbreak symbols at runtime
-          # (Dopamine loads libjailbreak.dylib before our plugin)
-          clang $ARCH -isysroot $SDK_PATH -dynamiclib \
-              -framework Foundation -framework IOKit \
-              -undefined dynamic_lookup \
-              -install_name "@rpath/exploit" \
-              -o exploit \
-              fw_stage.o bootstrap.o proof.o smartio_main.o
+            echo "[2/2] Linking exploit dylib"
+            clang $ARCH -isysroot $SDK_PATH -dynamiclib \
+                -framework Foundation -framework IOKit \
+                -undefined dynamic_lookup \
+                -install_name "@rpath/exploit" \
+                -o exploit \
+                smartio_main.o
+          else
+            COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I $INC_TMP -I /tmp/lbstub -I $LB -I $CHOma -I plugin"
 
-          echo "[4/4] Packaging SmartIO.bundle"
+            echo "[1/4] Compiling firmware stage + bootstrap + proof (C)"
+            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_fw_stage.c    -o fw_stage.o
+            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_bootstrap.c   -o bootstrap.o
+            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_proof.c       -o proof.o
+
+            echo "[2/4] Compiling plugin entry (ObjC)"
+            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
+
+            echo "[3/4] Linking exploit dylib"
+            clang $ARCH -isysroot $SDK_PATH -dynamiclib \
+                -framework Foundation -framework IOKit \
+                -undefined dynamic_lookup \
+                -install_name "@rpath/exploit" \
+                -o exploit \
+                fw_stage.o bootstrap.o proof.o smartio_main.o
+          fi
+
+          echo "[final] Packaging SmartIO.bundle"
           mkdir -p SmartIO.bundle
           cp exploit SmartIO.bundle/
           cp plugin/Info.plist SmartIO.bundle/ 2>/dev/null || cp Info.plist SmartIO.bundle/
 
-          # Ad-hoc sign (real signing happens when Dopamine IPA is built/signed)
           ldid -S SmartIO.bundle/exploit
 
           echo "=== Build complete ==="
@@ -114,7 +125,6 @@ jobs:
           echo "=== Downloading Dopamine 3.0 IPA ==="
           DOPA_IPA_URL=""
 
-          # Try GitHub Releases — scan all releases, not just latest
           for TAG in $(curl -sL "https://api.github.com/repos/opa334/Dopamine/releases?per_page=5" \
             | python3 -c "
           import sys,json
@@ -127,7 +137,6 @@ jobs:
             break
           done
 
-          # Fallback URLs
           if [ -z "$DOPA_IPA_URL" ]; then
             echo "No IPA in GitHub releases — trying ellekit.space"
             DOPA_IPA_URL="https://ellekit.space/dopamine/Dopamine.ipa"
@@ -140,7 +149,6 @@ jobs:
             exit 0
           }
 
-          # Validate: must be a real ZIP, not an HTML error page
           if ! file /tmp/Dopamine.ipa | grep -q "Zip archive"; then
             echo "::warning::Downloaded file is not a valid IPA/ZIP ($(file /tmp/Dopamine.ipa))"
             echo "SmartIO.bundle artifact is still available — inject manually"

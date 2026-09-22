@@ -9,7 +9,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>org.opa334.dopamine.exploit.silentio</string>
 	<key>DPExploitType</key>
-	<string>PPL</string>
+	<string>Kernel</string>
 	<key>DPExploitFlavors</key>
 	<dict>
 		<key>default</key>
