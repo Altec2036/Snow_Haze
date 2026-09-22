@@ -36,6 +36,8 @@ jobs:
       - name: Clone Dopamine (headers only)
         run: |
           git clone --depth 1 https://github.com/opa334/Dopamine.git /tmp/Dopamine
+          cd /tmp/Dopamine
+          git submodule update --init --depth 1 BaseBin/ChOma
           echo "DOPAMINE_ROOT=/tmp/Dopamine" >> $GITHUB_ENV
 
       - name: Prepare include paths
