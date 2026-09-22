@@ -11,6 +11,7 @@
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
 #include <sys/utsname.h>
+#include <sys/sysctl.h>
 
 #include "smartio_fw_offsets.h"
 
