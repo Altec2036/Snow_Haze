@@ -136,7 +136,7 @@ jobs:
           echo "Downloading from: $DOPA_IPA_URL"
           curl -L --fail -o /tmp/Dopamine.ipa "$DOPA_IPA_URL" || {
             echo "::warning::Could not download Dopamine IPA — SmartIO.bundle artifact is still available above"
-            echo "Manual injection: unzip Dopamine.ipa → copy SmartIO.bundle/ into Payload/Dopamine.app/Exploits/SmartIO.bundle/ → re-zip as .ipa"
+            echo "Manual injection: unzip Dopamine.ipa → copy SmartIO.bundle/ into Payload/Dopamine.app/Frameworks/SmartIO.bundle/ → re-zip as .ipa"
             exit 0
           }
 
@@ -159,7 +159,7 @@ jobs:
           fi
           echo "App: $APP_DIR"
 
-          EXPLOIT_DIR="$APP_DIR/Exploits/SmartIO.bundle"
+          EXPLOIT_DIR="$APP_DIR/Frameworks/SmartIO.bundle"
           mkdir -p "$EXPLOIT_DIR"
           cp -R $GITHUB_WORKSPACE/SmartIO.bundle/* "$EXPLOIT_DIR/"
           echo "Injected SmartIO into: $EXPLOIT_DIR/"
