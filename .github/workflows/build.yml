@@ -40,21 +40,24 @@ jobs:
 
       - name: Prepare include paths
         run: |
-          # libjailbreak headers need <libjailbreak/xxx.h> layout
           LB="$DOPAMINE_ROOT/BaseBin/libjailbreak/src"
           mkdir -p /tmp/smartio_inc
           ln -sfn "$LB" /tmp/smartio_inc/libjailbreak
 
-          # xpc_private.h stub (Apple private header, not in SDK)
-          mkdir -p /tmp/lbstub/xpc
-          cat > /tmp/lbstub/xpc/xpc.h << 'STUB'
-          #ifndef XPC_STUB_H
-          #define XPC_STUB_H
+          # xpc_private.h stub — private Apple SPI, not in SDK
+          # DO NOT create /tmp/lbstub/xpc/ — it shadows the real SDK <xpc/xpc.h>
+          mkdir -p /tmp/lbstub
+          cat > /tmp/lbstub/xpc_private.h << 'STUB'
+          #ifndef XPC_PRIVATE_STUB_H
+          #define XPC_PRIVATE_STUB_H
           #include <xpc/xpc.h>
+          typedef void* xpc_pipe_t;
+          xpc_pipe_t xpc_pipe_create_from_port(mach_port_t port, uint32_t flags);
+          int xpc_pipe_routine(xpc_pipe_t pipe, xpc_object_t request, xpc_object_t *reply);
+          int xpc_pipe_routine_with_flags(xpc_pipe_t pipe, xpc_object_t request, xpc_object_t *reply, uint32_t flags);
+          char *xpc_strerror(int);
           #endif
           STUB
-          # Minimal xpc_private stub
-          touch /tmp/lbstub/xpc_private.h
 
           echo "INC_TMP=/tmp/smartio_inc" >> $GITHUB_ENV
           echo "LB=$LB" >> $GITHUB_ENV
