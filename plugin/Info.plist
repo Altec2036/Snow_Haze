@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>exploit</string>
+	<key>CFBundleDisplayName</key>
+	<string>SmartIO</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.opa334.dopamine.exploit.silentio</string>
+	<key>DPExploitType</key>
+	<string>PPL</string>
+	<key>DPExploitFlavors</key>
+	<dict>
+		<key>default</key>
+		<dict>
+			<key>DPFlavorPriority</key>
+			<integer>900</integer>
+			<key>DPSupportedDevices</key>
+			<array>
+				<string>iPhone17,1</string>
+				<string>iPhone17,2</string>
+			</array>
+			<key>DPSupportedRanges</key>
+			<array>
+				<dict>
+					<key>Start</key>
+					<string>26.0</string>
+					<key>End</key>
+					<string>26.0.1</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+</dict>
+</plist>

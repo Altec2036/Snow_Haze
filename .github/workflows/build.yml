@@ -1,0 +1,158 @@
+name: Build SmartIO Plugin
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'SMARTIO_MAX_STAGE (1=readonly, 2=mechanism, 3=panic-proof, 4=window)'
+        required: false
+        default: '1'
+
+jobs:
+  build-plugin:
+    runs-on: macos-14
+    env:
+      STAGE: ${{ github.event.inputs.stage || '1' }}
+
+    steps:
+      - name: Checkout Snow_Haze
+        uses: actions/checkout@v4
+
+      - name: Select Xcode & show SDK
+        run: |
+          # Use latest available Xcode on the runner
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "iOS SDK: $SDK"
+          echo "SDK_PATH=$SDK" >> $GITHUB_ENV
+
+      - name: Install ldid
+        run: brew install ldid
+
+      - name: Clone Dopamine (headers only)
+        run: |
+          git clone --depth 1 https://github.com/opa334/Dopamine.git /tmp/Dopamine
+          echo "DOPAMINE_ROOT=/tmp/Dopamine" >> $GITHUB_ENV
+
+      - name: Prepare include paths
+        run: |
+          # libjailbreak headers need <libjailbreak/xxx.h> layout
+          LB="$DOPAMINE_ROOT/BaseBin/libjailbreak/src"
+          mkdir -p /tmp/smartio_inc
+          ln -sfn "$LB" /tmp/smartio_inc/libjailbreak
+
+          # xpc_private.h stub (Apple private header, not in SDK)
+          mkdir -p /tmp/lbstub/xpc
+          cat > /tmp/lbstub/xpc/xpc.h << 'STUB'
+          #ifndef XPC_STUB_H
+          #define XPC_STUB_H
+          #include <xpc/xpc.h>
+          #endif
+          STUB
+          # Minimal xpc_private stub
+          touch /tmp/lbstub/xpc_private.h
+
+          echo "INC_TMP=/tmp/smartio_inc" >> $GITHUB_ENV
+          echo "LB=$LB" >> $GITHUB_ENV
+          echo "CHOma=$DOPAMINE_ROOT/BaseBin/ChOma/include" >> $GITHUB_ENV
+
+      - name: Build SmartIO.bundle
+        run: |
+          set -e
+          ARCH="-arch arm64 -miphoneos-version-min=15.0"
+          COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I $INC_TMP -I /tmp/lbstub -I $LB -I $CHOma -I plugin"
+
+          echo "=== Stage gate: SMARTIO_MAX_STAGE=$STAGE ==="
+
+          echo "[1/4] Compiling firmware stage + bootstrap + proof (C)"
+          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_fw_stage.c    -o fw_stage.o
+          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_bootstrap.c   -o bootstrap.o
+          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_proof.c       -o proof.o
+
+          echo "[2/4] Compiling plugin entry (ObjC)"
+          clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
+
+          echo "[3/4] Linking exploit dylib"
+          # -undefined dynamic_lookup: resolve libjailbreak symbols at runtime
+          # (Dopamine loads libjailbreak.dylib before our plugin)
+          clang $ARCH -isysroot $SDK_PATH -dynamiclib \
+              -framework Foundation -framework IOKit \
+              -undefined dynamic_lookup \
+              -install_name "@rpath/exploit" \
+              -o exploit \
+              fw_stage.o bootstrap.o proof.o smartio_main.o
+
+          echo "[4/4] Packaging SmartIO.bundle"
+          mkdir -p SmartIO.bundle
+          cp exploit SmartIO.bundle/
+          cp plugin/Info.plist SmartIO.bundle/ 2>/dev/null || cp Info.plist SmartIO.bundle/
+
+          # Ad-hoc sign (real signing happens when Dopamine IPA is built/signed)
+          ldid -S SmartIO.bundle/exploit
+
+          echo "=== Build complete ==="
+          file SmartIO.bundle/exploit
+          ls -la SmartIO.bundle/
+
+      - name: Upload SmartIO.bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartIO.bundle-stage${{ env.STAGE }}
+          path: SmartIO.bundle/
+
+      - name: Download Dopamine IPA & inject plugin
+        run: |
+          set -e
+          echo "=== Downloading Dopamine 3.0 IPA ==="
+          # Try GitHub Releases first
+          DOPA_IPA_URL=$(curl -sL https://api.github.com/repos/opa334/Dopamine/releases/latest \
+            | python3 -c "import sys,json; r=json.load(sys.stdin); print([a['browser_download_url'] for a in r.get('assets',[]) if a['name'].endswith('.ipa')][0])" 2>/dev/null) || true
+
+          if [ -z "$DOPA_IPA_URL" ]; then
+            echo "Could not find IPA in latest release — trying ellekit.space"
+            DOPA_IPA_URL="https://ellekit.space/dopamine/Dopamine.ipa"
+          fi
+
+          echo "Downloading from: $DOPA_IPA_URL"
+          curl -L -o /tmp/Dopamine.ipa "$DOPA_IPA_URL" || {
+            echo "::warning::Could not download Dopamine IPA — manual injection needed"
+            echo "Manual step: unzip Dopamine.ipa, copy SmartIO.bundle into Payload/Dopamine.app/Frameworks/SmartIO/, re-zip"
+            exit 0
+          }
+
+          echo "=== Injecting SmartIO.bundle ==="
+          cd /tmp
+          mkdir -p ipa_work
+          cd ipa_work
+          unzip -q /tmp/Dopamine.ipa
+
+          # Find the .app directory
+          APP_DIR=$(find Payload -name "*.app" -maxdepth 1 | head -1)
+          if [ -z "$APP_DIR" ]; then
+            echo "::error::No .app found in IPA"
+            exit 1
+          fi
+          echo "App: $APP_DIR"
+
+          # Inject our plugin
+          EXPLOIT_DIR="$APP_DIR/Frameworks/SmartIO"
+          mkdir -p "$EXPLOIT_DIR"
+          cp -R $GITHUB_WORKSPACE/SmartIO.bundle/* "$EXPLOIT_DIR/"
+          echo "Injected SmartIO into: $EXPLOIT_DIR/"
+          ls -la "$EXPLOIT_DIR/"
+
+          # Re-pack IPA
+          zip -r -q /tmp/Dopamine_SmartIO.ipa Payload/
+          echo "=== IPA ready: $(du -h /tmp/Dopamine_SmartIO.ipa | cut -f1) ==="
+
+      - name: Upload Dopamine+SmartIO IPA
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Dopamine-SmartIO-stage${{ env.STAGE }}
+          path: /tmp/Dopamine_SmartIO.ipa
+          if-no-files-found: warn

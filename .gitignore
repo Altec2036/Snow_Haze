@@ -1,0 +1,24 @@
+# Build artifacts
+*.o
+*.dylib
+SmartIO.bundle/
+*.ipa
+
+# macOS
+.DS_Store
+*.dSYM/
+
+# IDEs
+.vscode/
+.idea/
+*.xcworkspace
+xcuserdata/
+
+# Firmware binaries (large, extract locally)
+fw/*.im4p
+fw/*.macho
+fw/*.bin
+
+# Python
+__pycache__/
+*.pyc
