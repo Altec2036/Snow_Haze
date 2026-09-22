@@ -16,7 +16,6 @@
 #import <sys/socket.h>
 #import <sys/uio.h>
 #import <sys/syscall.h>
-#import <sys/fileport.h>
 #import <sys/utsname.h>
 #import <pthread.h>
 #import <fcntl.h>
@@ -24,6 +23,10 @@
 #import <errno.h>
 #import <setjmp.h>
 #import <IOSurface/IOSurfaceRef.h>
+
+typedef mach_port_t fileport_t;
+int fileport_makeport(int fd, fileport_t *portnamep);
+int fileport_makefd(fileport_t port);
 
 // ===== Private API forward declarations =====
 
