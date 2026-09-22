@@ -111,46 +111,60 @@ jobs:
 
       - name: Download Dopamine IPA & inject plugin
         run: |
-          set -e
           echo "=== Downloading Dopamine 3.0 IPA ==="
-          # Try GitHub Releases first
-          DOPA_IPA_URL=$(curl -sL https://api.github.com/repos/opa334/Dopamine/releases/latest \
-            | python3 -c "import sys,json; r=json.load(sys.stdin); print([a['browser_download_url'] for a in r.get('assets',[]) if a['name'].endswith('.ipa')][0])" 2>/dev/null) || true
+          DOPA_IPA_URL=""
 
+          # Try GitHub Releases — scan all releases, not just latest
+          for TAG in $(curl -sL "https://api.github.com/repos/opa334/Dopamine/releases?per_page=5" \
+            | python3 -c "
+          import sys,json
+          for r in json.load(sys.stdin):
+            for a in r.get('assets',[]):
+              if a['name'].endswith('.ipa'):
+                print(a['browser_download_url'])
+          " 2>/dev/null); do
+            DOPA_IPA_URL="$TAG"
+            break
+          done
+
+          # Fallback URLs
           if [ -z "$DOPA_IPA_URL" ]; then
-            echo "Could not find IPA in latest release — trying ellekit.space"
+            echo "No IPA in GitHub releases — trying ellekit.space"
             DOPA_IPA_URL="https://ellekit.space/dopamine/Dopamine.ipa"
           fi
 
           echo "Downloading from: $DOPA_IPA_URL"
-          curl -L -o /tmp/Dopamine.ipa "$DOPA_IPA_URL" || {
-            echo "::warning::Could not download Dopamine IPA — manual injection needed"
-            echo "Manual step: unzip Dopamine.ipa, copy SmartIO.bundle into Payload/Dopamine.app/Frameworks/SmartIO/, re-zip"
+          curl -L --fail -o /tmp/Dopamine.ipa "$DOPA_IPA_URL" || {
+            echo "::warning::Could not download Dopamine IPA — SmartIO.bundle artifact is still available above"
+            echo "Manual injection: unzip Dopamine.ipa → copy SmartIO.bundle/ into Payload/Dopamine.app/Exploits/SmartIO.bundle/ → re-zip as .ipa"
             exit 0
           }
 
+          # Validate: must be a real ZIP, not an HTML error page
+          if ! file /tmp/Dopamine.ipa | grep -q "Zip archive"; then
+            echo "::warning::Downloaded file is not a valid IPA/ZIP ($(file /tmp/Dopamine.ipa))"
+            echo "SmartIO.bundle artifact is still available — inject manually"
+            exit 0
+          fi
+
           echo "=== Injecting SmartIO.bundle ==="
           cd /tmp
-          mkdir -p ipa_work
-          cd ipa_work
+          mkdir -p ipa_work && cd ipa_work
           unzip -q /tmp/Dopamine.ipa
 
-          # Find the .app directory
           APP_DIR=$(find Payload -name "*.app" -maxdepth 1 | head -1)
           if [ -z "$APP_DIR" ]; then
-            echo "::error::No .app found in IPA"
-            exit 1
+            echo "::warning::No .app found in IPA — inject manually"
+            exit 0
           fi
           echo "App: $APP_DIR"
 
-          # Inject our plugin
-          EXPLOIT_DIR="$APP_DIR/Frameworks/SmartIO"
+          EXPLOIT_DIR="$APP_DIR/Exploits/SmartIO.bundle"
           mkdir -p "$EXPLOIT_DIR"
           cp -R $GITHUB_WORKSPACE/SmartIO.bundle/* "$EXPLOIT_DIR/"
           echo "Injected SmartIO into: $EXPLOIT_DIR/"
           ls -la "$EXPLOIT_DIR/"
 
-          # Re-pack IPA
           zip -r -q /tmp/Dopamine_SmartIO.ipa Payload/
           echo "=== IPA ready: $(du -h /tmp/Dopamine_SmartIO.ipa | cut -f1) ==="
 
