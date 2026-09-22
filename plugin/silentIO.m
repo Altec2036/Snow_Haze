@@ -148,68 +148,150 @@ static int probe_devtree_memmap(uint64_t *candidates, int max)
     return n;
 }
 
-/* ---- Probe 2: IOKit SmartIO service scan ---- */
-static void probe_iokit_smartio(void)
+/* ---- Probe 2: IOKit SmartIO — brute-force userClient types ---- */
+static void probe_smartio_deep(void)
 {
-    printf("[S0-IO] === Scanning IOKit for SmartIO/ASC services ===\n");
+    printf("[S05] === Stage 0.5: Deep SmartIO probe ===\n");
 
-    const char *service_names[] = {
-        "AppleSmartIOASCv7",
+    const char *targets[] = {
         "AppleSmartIO",
-        "AppleASCService",
+        "AppleSmartIOASCv7",
         "RTBuddyService",
         "AppleRTBuddyEndpoint",
         "AppleSmartIOEndpoint",
         "AppleSmartIODMA",
+        "AppleASCService",
         "IOGPUDevice",
+        "AppleANS3NVMeController",
+        "AppleSPU",
+        "IODMAController",
         NULL
     };
 
-    for (int i = 0; service_names[i]; i++) {
-        CFMutableDictionaryRef match = IOServiceMatching(service_names[i]);
-        if (!match) {
-            printf("[S0-IO] %s: IOServiceMatching returned NULL\n", service_names[i]);
-            continue;
-        }
+    for (int t = 0; targets[t]; t++) {
+        CFMutableDictionaryRef match = IOServiceMatching(targets[t]);
+        if (!match) continue;
 
         io_iterator_t iter = 0;
-        kern_return_t kr = IOServiceGetMatchingServices(MACH_PORT_NULL, match, &iter);
-        if (kr != KERN_SUCCESS) {
-            printf("[S0-IO] %s: GetMatchingServices = 0x%x (%s)\n",
-                   service_names[i], kr, mach_error_string(kr));
+        if (IOServiceGetMatchingServices(MACH_PORT_NULL, match, &iter) != KERN_SUCCESS)
             continue;
-        }
 
-        int count = 0;
         io_service_t svc;
+        int svc_idx = 0;
         while ((svc = IOIteratorNext(iter)) != 0) {
-            count++;
-            io_name_t name = {0};
+            svc_idx++;
+            io_name_t name = {0}, cls = {0};
             IORegistryEntryGetName(svc, name);
-
-            io_name_t cls = {0};
             IOObjectGetClass(svc, cls);
+            printf("[S05] %s #%d: name=\"%s\" class=\"%s\"\n",
+                   targets[t], svc_idx, name, cls);
 
-            printf("[S0-IO] %s #%d: name=\"%s\" class=\"%s\"\n",
-                   service_names[i], count, name, cls);
-
-            io_connect_t conn = 0;
-            kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
-            if (kr == KERN_SUCCESS && conn) {
-                printf("[S0-IO]   -> IOServiceOpen OK! conn=0x%x\n", conn);
-                IOServiceClose(conn);
-            } else {
-                printf("[S0-IO]   -> IOServiceOpen DENIED: 0x%x (%s)\n",
-                       kr, mach_error_string(kr));
+            /* dump all registry properties */
+            CFMutableDictionaryRef props = NULL;
+            if (IORegistryEntryCreateCFProperties(svc, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS && props) {
+                CFIndex pcnt = CFDictionaryGetCount(props);
+                printf("[S05]   properties: %lld keys\n", (long long)pcnt);
+                const void *pkeys[64], *pvals[64];
+                CFIndex pd = pcnt > 64 ? 64 : pcnt;
+                CFDictionaryGetKeysAndValues(props, pkeys, pvals);
+                for (CFIndex pi = 0; pi < pd; pi++) {
+                    char pk[128] = "?";
+                    CFStringRef pks = (CFStringRef)pkeys[pi];
+                    if (pks && CFGetTypeID(pks) == CFStringGetTypeID())
+                        CFStringGetCString(pks, pk, sizeof(pk), kCFStringEncodingUTF8);
+                    smio_dump_value(pk, pvals[pi], 0);
+                }
+                CFRelease(props);
             }
 
+            /* walk IOService plane parents */
+            io_registry_entry_t parent = 0;
+            if (IORegistryEntryGetParentEntry(svc, "IOService", &parent) == KERN_SUCCESS && parent) {
+                io_name_t pname = {0}, pcls = {0};
+                IORegistryEntryGetName(parent, pname);
+                IOObjectGetClass(parent, pcls);
+                printf("[S05]   parent(IOService): name=\"%s\" class=\"%s\"\n", pname, pcls);
+                IOObjectRelease(parent);
+            }
+
+            /* brute-force userClient types 0–31 */
+            printf("[S05]   --- userClient type scan ---\n");
+            for (uint32_t uctype = 0; uctype < 32; uctype++) {
+                io_connect_t conn = 0;
+                kern_return_t kr = IOServiceOpen(svc, mach_task_self(), uctype, &conn);
+                if (kr == KERN_SUCCESS && conn) {
+                    printf("[S05]   TYPE %u: OPEN OK! conn=0x%x\n", uctype, conn);
+
+                    /* try to call externalMethod selectors 0–7 with empty input */
+                    for (uint32_t sel = 0; sel < 8; sel++) {
+                        uint64_t out_scalar[4] = {0};
+                        uint32_t out_cnt = 4;
+                        kr = IOConnectCallScalarMethod(conn, sel, NULL, 0,
+                                                       out_scalar, &out_cnt);
+                        if (kr == KERN_SUCCESS) {
+                            printf("[S05]     sel[%u] OK! out_cnt=%u", sel, out_cnt);
+                            for (uint32_t oi = 0; oi < out_cnt; oi++)
+                                printf(" 0x%llx", (unsigned long long)out_scalar[oi]);
+                            printf("\n");
+                        } else {
+                            printf("[S05]     sel[%u] = 0x%x (%s)\n",
+                                   sel, kr, mach_error_string(kr));
+                        }
+                    }
+
+                    /* try structMethod sel 0 with small output buffer */
+                    char struct_out[256] = {0};
+                    size_t struct_out_sz = sizeof(struct_out);
+                    kr = IOConnectCallStructMethod(conn, 0, NULL, 0,
+                                                   struct_out, &struct_out_sz);
+                    if (kr == KERN_SUCCESS && struct_out_sz > 0) {
+                        printf("[S05]     structMethod[0] OK! out_sz=%zu ", struct_out_sz);
+                        smio_print_hex((uint8_t *)struct_out,
+                                       struct_out_sz > 64 ? 64 : struct_out_sz);
+                    } else {
+                        printf("[S05]     structMethod[0] = 0x%x (%s)\n",
+                               kr, mach_error_string(kr));
+                    }
+
+                    IOServiceClose(conn);
+                } else if (kr != 0xe00002c7 && kr != 0xe00002c2) {
+                    /* print non-trivial errors (skip common unsupported/badarg) */
+                    printf("[S05]   TYPE %u: 0x%x (%s)\n", uctype, kr, mach_error_string(kr));
+                }
+            }
+
+            /* only deep-scan first 2 instances per service class */
+            if (svc_idx >= 2) {
+                printf("[S05]   (skipping remaining instances)\n");
+                IOObjectRelease(svc);
+                break;
+            }
             IOObjectRelease(svc);
         }
         IOObjectRelease(iter);
+    }
 
-        if (count == 0) {
-            printf("[S0-IO] %s: no services found\n", service_names[i]);
+    /* bonus: scan IOService plane for anything with "DMA" or "SmartIO" in class */
+    printf("[S05] === IOService plane grep for DMA/SmartIO classes ===\n");
+    io_iterator_t all_iter = 0;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL,
+            IOServiceMatching("IOService"), &all_iter) == KERN_SUCCESS) {
+        io_service_t s;
+        int found = 0;
+        while ((s = IOIteratorNext(all_iter)) != 0 && found < 200) {
+            io_name_t c = {0};
+            IOObjectGetClass(s, c);
+            if (strstr(c, "DMA") || strstr(c, "SmartIO") || strstr(c, "smartio") ||
+                strstr(c, "ASC") || strstr(c, "RTBuddy") || strstr(c, "SPU")) {
+                io_name_t n = {0};
+                IORegistryEntryGetName(s, n);
+                printf("[S05-GREP] class=\"%s\" name=\"%s\"\n", c, n);
+                found++;
+            }
+            IOObjectRelease(s);
         }
+        IOObjectRelease(all_iter);
+        if (found == 0) printf("[S05-GREP] no DMA/SmartIO/ASC classes found\n");
     }
 }
 
@@ -319,34 +401,26 @@ static void probe_devtree_smartio(void)
 int exploit_init(const char *flavor)
 {
     printf("============================================\n");
-    printf("[SmartIO] Stage 0 — IOKit Probe\n");
+    printf("[SmartIO] Stage 0.5 — Deep IOKit Probe\n");
     printf("[SmartIO] flavor=%s\n", flavor ? flavor : "(null)");
     printf("============================================\n");
 
-    /* Probe 0: system info */
     probe_sysinfo();
 
-    /* Probe 1: DeviceTree memory map — find carveout candidates */
     printf("\n[SmartIO] --- Probe 1: DeviceTree memory map ---\n");
     uint64_t candidates[8] = {0};
     int ncand = probe_devtree_memmap(candidates, 8);
-    printf("[SmartIO] Carveout candidates found: %d\n", ncand);
-    for (int i = 0; i < ncand; i++) {
-        printf("[SmartIO]   #%d: PA=0x%016llx\n", i, (unsigned long long)candidates[i]);
-    }
+    printf("[SmartIO] Carveout candidates: %d\n", ncand);
 
-    /* Probe 2: IOKit service scan — can we see SmartIO? */
-    printf("\n[SmartIO] --- Probe 2: IOKit SmartIO services ---\n");
-    probe_iokit_smartio();
+    printf("\n[SmartIO] --- Probe 2: Deep SmartIO scan (types 0-31) ---\n");
+    probe_smartio_deep();
 
-    /* Probe 3: DeviceTree arm-io subtree — SmartIO DT node */
-    printf("\n[SmartIO] --- Probe 3: DeviceTree SmartIO nodes ---\n");
+    printf("\n[SmartIO] --- Probe 3: DeviceTree arm-io ---\n");
     probe_devtree_smartio();
 
     printf("\n============================================\n");
-    printf("[SmartIO] Stage 0 complete — all probes done\n");
-    printf("[SmartIO] This is diagnostic only, no kernel r/w.\n");
-    printf("[SmartIO] Send the FULL log output above for analysis.\n");
+    printf("[SmartIO] Stage 0.5 complete\n");
+    printf("[SmartIO] Send FULL log for analysis.\n");
     printf("============================================\n");
 
     return -1;
