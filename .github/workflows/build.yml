@@ -110,9 +110,24 @@ jobs:
 
           ldid -S SmartIO.bundle/exploit
 
-          echo "=== Build complete ==="
+          echo "=== SmartIO.bundle (Kernel) complete ==="
           file SmartIO.bundle/exploit
           ls -la SmartIO.bundle/
+
+          echo "=== Building DummyPPL.bundle (PPL slot placeholder) ==="
+          clang -c $ARCH -O2 -isysroot $SDK_PATH -fobjc-arc -x objective-c plugin/dummy_ppl.m -o dummy_ppl.o
+          clang $ARCH -isysroot $SDK_PATH -dynamiclib \
+              -framework Foundation \
+              -undefined dynamic_lookup \
+              -install_name "@rpath/exploit" \
+              -o dummy_exploit \
+              dummy_ppl.o
+          mkdir -p DummyPPL.bundle
+          cp dummy_exploit DummyPPL.bundle/exploit
+          cp plugin/DummyPPL.plist DummyPPL.bundle/Info.plist
+          ldid -S DummyPPL.bundle/exploit
+          echo "=== DummyPPL.bundle complete ==="
+          ls -la DummyPPL.bundle/
 
       - name: Upload SmartIO.bundle
         uses: actions/upload-artifact@v4
@@ -170,8 +185,14 @@ jobs:
           EXPLOIT_DIR="$APP_DIR/Frameworks/SmartIO.bundle"
           mkdir -p "$EXPLOIT_DIR"
           cp -R $GITHUB_WORKSPACE/SmartIO.bundle/* "$EXPLOIT_DIR/"
-          echo "Injected SmartIO into: $EXPLOIT_DIR/"
+          echo "Injected SmartIO (Kernel) into: $EXPLOIT_DIR/"
           ls -la "$EXPLOIT_DIR/"
+
+          DUMMY_DIR="$APP_DIR/Frameworks/DummyPPL.bundle"
+          mkdir -p "$DUMMY_DIR"
+          cp -R $GITHUB_WORKSPACE/DummyPPL.bundle/* "$DUMMY_DIR/"
+          echo "Injected DummyPPL (PPL) into: $DUMMY_DIR/"
+          ls -la "$DUMMY_DIR/"
 
           zip -r -q /tmp/Dopamine_SmartIO.ipa Payload/
           echo "=== IPA ready: $(du -h /tmp/Dopamine_SmartIO.ipa | cut -f1) ==="
