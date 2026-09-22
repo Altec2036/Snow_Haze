@@ -5,17 +5,10 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
-    inputs:
-      stage:
-        description: 'SMARTIO_MAX_STAGE (0=IOKit probe only, 1=readonly, 2=mechanism, 3=panic-proof, 4=window)'
-        required: false
-        default: '0'
 
 jobs:
   build-plugin:
     runs-on: macos-14
-    env:
-      STAGE: ${{ github.event.inputs.stage || '0' }}
 
     steps:
       - name: Checkout Snow_Haze
@@ -32,89 +25,34 @@ jobs:
       - name: Install ldid
         run: brew install ldid
 
-      - name: Clone Dopamine (headers only)
-        run: |
-          git clone --depth 1 https://github.com/opa334/Dopamine.git /tmp/Dopamine
-          cd /tmp/Dopamine
-          git submodule update --init --depth 1 BaseBin/ChOma
-          echo "DOPAMINE_ROOT=/tmp/Dopamine" >> $GITHUB_ENV
-
-      - name: Prepare include paths
-        run: |
-          LB="$DOPAMINE_ROOT/BaseBin/libjailbreak/src"
-          mkdir -p /tmp/smartio_inc
-          ln -sfn "$LB" /tmp/smartio_inc/libjailbreak
-
-          mkdir -p /tmp/lbstub
-          cat > /tmp/lbstub/xpc_private.h << 'STUB'
-          #ifndef XPC_PRIVATE_STUB_H
-          #define XPC_PRIVATE_STUB_H
-          #include <xpc/xpc.h>
-          typedef void* xpc_pipe_t;
-          xpc_pipe_t xpc_pipe_create_from_port(mach_port_t port, uint32_t flags);
-          int xpc_pipe_routine(xpc_pipe_t pipe, xpc_object_t request, xpc_object_t *reply);
-          int xpc_pipe_routine_with_flags(xpc_pipe_t pipe, xpc_object_t request, xpc_object_t *reply, uint32_t flags);
-          char *xpc_strerror(int);
-          #endif
-          STUB
-
-          echo "INC_TMP=/tmp/smartio_inc" >> $GITHUB_ENV
-          echo "LB=$LB" >> $GITHUB_ENV
-          echo "CHOma=$DOPAMINE_ROOT/BaseBin/ChOma/include" >> $GITHUB_ENV
-
-      - name: Build SmartIO.bundle
+      - name: Build SmartIO.bundle (DarkSword pe_v2)
         run: |
           set -e
           ARCH="-arch arm64 -miphoneos-version-min=15.0"
+          COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I plugin"
 
-          echo "=== Stage gate: SMARTIO_MAX_STAGE=$STAGE ==="
+          echo "=== Compiling DarkSword pe_v2 exploit ==="
+          clang -c $COMMON -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
 
-          if [ "$STAGE" = "0" ]; then
-            echo "=== Stage 0: IOKit probe only — no libjailbreak needed ==="
-            COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I plugin"
+          echo "=== Linking exploit dylib ==="
+          clang $ARCH -isysroot $SDK_PATH -dynamiclib \
+              -framework Foundation -framework IOSurface \
+              -undefined dynamic_lookup \
+              -install_name "@rpath/exploit" \
+              -o exploit \
+              smartio_main.o
 
-            echo "[1/2] Compiling Stage 0 probe (ObjC)"
-            clang -c $COMMON -DSMARTIO_MAX_STAGE=0 -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
-
-            echo "[2/2] Linking exploit dylib"
-            clang $ARCH -isysroot $SDK_PATH -dynamiclib \
-                -framework Foundation -framework IOKit \
-                -undefined dynamic_lookup \
-                -install_name "@rpath/exploit" \
-                -o exploit \
-                smartio_main.o
-          else
-            COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I $INC_TMP -I /tmp/lbstub -I $LB -I $CHOma -I plugin"
-
-            echo "[1/4] Compiling firmware stage + bootstrap + proof (C)"
-            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_fw_stage.c    -o fw_stage.o
-            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_bootstrap.c   -o bootstrap.o
-            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE plugin/smartio_proof.c       -o proof.o
-
-            echo "[2/4] Compiling plugin entry (ObjC)"
-            clang -c $COMMON -DSMARTIO_MAX_STAGE=$STAGE -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
-
-            echo "[3/4] Linking exploit dylib"
-            clang $ARCH -isysroot $SDK_PATH -dynamiclib \
-                -framework Foundation -framework IOKit \
-                -undefined dynamic_lookup \
-                -install_name "@rpath/exploit" \
-                -o exploit \
-                fw_stage.o bootstrap.o proof.o smartio_main.o
-          fi
-
-          echo "[final] Packaging SmartIO.bundle"
+          echo "=== Packaging SmartIO.bundle ==="
           mkdir -p SmartIO.bundle
           cp exploit SmartIO.bundle/
-          cp plugin/Info.plist SmartIO.bundle/ 2>/dev/null || cp Info.plist SmartIO.bundle/
-
+          cp plugin/Info.plist SmartIO.bundle/
           ldid -S SmartIO.bundle/exploit
 
           echo "=== SmartIO.bundle (Kernel) complete ==="
           file SmartIO.bundle/exploit
           ls -la SmartIO.bundle/
 
-          echo "=== Building DummyPPL.bundle (PPL slot placeholder) ==="
+          echo "=== Building DummyPPL.bundle ==="
           clang -c $ARCH -O2 -isysroot $SDK_PATH -fobjc-arc -x objective-c plugin/dummy_ppl.m -o dummy_ppl.o
           clang $ARCH -isysroot $SDK_PATH -dynamiclib \
               -framework Foundation \
@@ -132,22 +70,17 @@ jobs:
       - name: Upload SmartIO.bundle
         uses: actions/upload-artifact@v4
         with:
-          name: SmartIO.bundle-stage${{ env.STAGE }}
+          name: SmartIO.bundle
           path: SmartIO.bundle/
 
       - name: Download Dopamine IPA & inject plugin
         run: |
-          echo "=== Downloading Dopamine 3.0 IPA ==="
+          echo "=== Downloading Dopamine IPA ==="
           DOPA_IPA_URL=""
 
           for TAG in $(curl -sL "https://api.github.com/repos/opa334/Dopamine/releases?per_page=5" \
-            | python3 -c "
-          import sys,json
-          for r in json.load(sys.stdin):
-            for a in r.get('assets',[]):
-              if a['name'].endswith('.ipa'):
-                print(a['browser_download_url'])
-          " 2>/dev/null); do
+            | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*\.ipa"' \
+            | head -1 | sed 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"//;s/"$//'); do
             DOPA_IPA_URL="$TAG"
             break
           done
@@ -165,12 +98,12 @@ jobs:
           }
 
           if ! file /tmp/Dopamine.ipa | grep -q "Zip archive"; then
-            echo "::warning::Downloaded file is not a valid IPA/ZIP ($(file /tmp/Dopamine.ipa))"
+            echo "::warning::Downloaded file is not a valid IPA/ZIP"
             echo "SmartIO.bundle artifact is still available — inject manually"
             exit 0
           fi
 
-          echo "=== Injecting SmartIO.bundle ==="
+          echo "=== Injecting bundles ==="
           cd /tmp
           mkdir -p ipa_work && cd ipa_work
           unzip -q /tmp/Dopamine.ipa
@@ -201,6 +134,6 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Dopamine-SmartIO-stage${{ env.STAGE }}
+          name: Dopamine-SmartIO
           path: /tmp/Dopamine_SmartIO.ipa
           if-no-files-found: warn
