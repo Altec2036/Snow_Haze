@@ -10,7 +10,11 @@
 #include <stdarg.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/utsname.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 #include "standalone_shim.h"
 #include "../plugin/kernel_offsets_26_0.h"
@@ -48,9 +52,37 @@ uint64_t g_kernel_ttep = 0;
 /* silentIO.m entry point */
 extern int exploit_init(const char *flavor);
 
-/* ---- Logging ---- */
+/* ---- Persistent Logging ---- */
+
+#define SNOW_UDP_PORT 9876
 
 static snow_log_fn g_log_cb = NULL;
+static int g_log_fd = -1;
+static int g_udp_sock = -1;
+static struct sockaddr_in g_udp_dest;
+
+static void snow_log_init_persist(void) {
+    if (g_log_fd >= 0) return;
+
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES);
+    if (paths.count > 0) {
+        NSString *logPath = [paths[0] stringByAppendingPathComponent:@"snow_log.txt"];
+        g_log_fd = open(logPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (g_log_fd >= 0)
+            NSLog(@"[snow] log file: %@", logPath);
+    }
+
+    g_udp_sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (g_udp_sock >= 0) {
+        int yes = 1;
+        setsockopt(g_udp_sock, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+        memset(&g_udp_dest, 0, sizeof(g_udp_dest));
+        g_udp_dest.sin_family = AF_INET;
+        g_udp_dest.sin_port = htons(SNOW_UDP_PORT);
+        g_udp_dest.sin_addr.s_addr = INADDR_BROADCAST;
+    }
+}
 
 void snow_set_log_callback(snow_log_fn fn) { g_log_cb = fn; }
 
@@ -60,8 +92,22 @@ void snow_log(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
+
     if (g_log_cb) g_log_cb(buf);
     NSLog(@"%s", buf);
+
+    snow_log_init_persist();
+
+    size_t len = strlen(buf);
+    if (g_log_fd >= 0) {
+        write(g_log_fd, buf, len);
+        write(g_log_fd, "\n", 1);
+        fsync(g_log_fd);
+    }
+    if (g_udp_sock >= 0) {
+        sendto(g_udp_sock, buf, len, 0,
+               (struct sockaddr *)&g_udp_dest, sizeof(g_udp_dest));
+    }
 }
 
 /* ---- Primitives ---- */
@@ -402,7 +448,7 @@ static int g_exploit_done = 0;
 
 int snow_run_exploit(void) {
     snow_log("========================================");
-    snow_log("Snow Haze — Kernel Exploit (v19)");
+    snow_log("Snow Haze — Kernel Exploit (v20)");
     snow_log("========================================");
 
     if (g_exploit_done) {
