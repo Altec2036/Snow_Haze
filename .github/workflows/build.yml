@@ -5,6 +5,11 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      sptm_stage:
+        description: 'SPTM max stage (1=probe, 2=fw-write, 3=ips-proof, 5=full-bypass)'
+        required: false
+        default: '1'
 
 jobs:
   build-plugin:
@@ -25,11 +30,48 @@ jobs:
       - name: Install ldid
         run: brew install ldid
 
-      - name: Build SmartIO.bundle (DarkSword pe_v2)
+      - name: Get libjailbreak headers from Dopamine
+        run: |
+          echo "=== Fetching Dopamine libjailbreak headers ==="
+          git clone --depth 1 --filter=blob:none --sparse \
+              https://github.com/opa334/Dopamine.git /tmp/dopamine-src
+          cd /tmp/dopamine-src
+          git sparse-checkout set BaseBin/libjailbreak
+          cd -
+
+          LJB_DIR=$(find /tmp/dopamine-src -name "primitives.h" -path "*/libjailbreak/*" \
+                    -exec dirname {} \; | head -1)
+          if [ -z "$LJB_DIR" ]; then
+            echo "Trying alternative path..."
+            LJB_DIR=$(find /tmp/dopamine-src -type d -name "libjailbreak" | head -1)
+            if [ -d "$LJB_DIR/src" ]; then
+              LJB_DIR="$LJB_DIR/src"
+            fi
+          fi
+
+          if [ -z "$LJB_DIR" ] || [ ! -f "$LJB_DIR/primitives.h" ]; then
+            echo "::error::Could not find libjailbreak headers"
+            exit 1
+          fi
+
+          echo "libjailbreak headers at: $LJB_DIR"
+          ls "$LJB_DIR"/*.h 2>/dev/null | head -20
+          echo "LJB_INC=$LJB_DIR" >> $GITHUB_ENV
+
+      - name: Determine SPTM stage
+        run: |
+          STAGE="${{ github.event.inputs.sptm_stage }}"
+          if [ -z "$STAGE" ]; then
+            STAGE=1
+          fi
+          echo "SPTM_STAGE=$STAGE" >> $GITHUB_ENV
+          echo "Building with SMARTIO_MAX_STAGE=$STAGE"
+
+      - name: Build SmartIO.bundle (DarkSword pe_v2 — Kernel exploit)
         run: |
           set -e
           ARCH="-arch arm64 -miphoneos-version-min=15.0"
-          COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I plugin"
+          COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I plugin -I $LJB_INC"
 
           echo "=== Compiling DarkSword pe_v2 exploit ==="
           clang -c $COMMON -fobjc-arc -x objective-c plugin/silentIO.m -o smartio_main.o
@@ -52,8 +94,13 @@ jobs:
           file SmartIO.bundle/exploit
           ls -la SmartIO.bundle/
 
-          echo "=== Building DummyPPL.bundle ==="
-          clang -c $ARCH -O2 -isysroot $SDK_PATH -fobjc-arc -x objective-c plugin/dummy_ppl.m -o dummy_ppl.o
+      - name: Build DummyPPL.bundle (PPL placeholder)
+        run: |
+          set -e
+          ARCH="-arch arm64 -miphoneos-version-min=15.0"
+
+          clang -c $ARCH -O2 -isysroot $SDK_PATH -fobjc-arc \
+              -x objective-c plugin/dummy_ppl.m -o dummy_ppl.o
           clang $ARCH -isysroot $SDK_PATH -dynamiclib \
               -framework Foundation \
               -undefined dynamic_lookup \
@@ -64,8 +111,48 @@ jobs:
           cp dummy_exploit DummyPPL.bundle/exploit
           cp plugin/DummyPPL.plist DummyPPL.bundle/Info.plist
           ldid -S DummyPPL.bundle/exploit
+
           echo "=== DummyPPL.bundle complete ==="
           ls -la DummyPPL.bundle/
+
+      - name: Build SmartIO-SPTM.bundle (SPTM bypass — firmware stage)
+        run: |
+          set -e
+          ARCH="-arch arm64 -miphoneos-version-min=15.0"
+          COMMON="$ARCH -O2 -fblocks -isysroot $SDK_PATH -I plugin -I $LJB_INC"
+          STAGE_FLAG="-DSMARTIO_MAX_STAGE=$SPTM_STAGE"
+
+          echo "=== Compiling SmartIO firmware stage (STAGE=$SPTM_STAGE) ==="
+
+          clang -c $COMMON $STAGE_FLAG \
+              plugin/smartio_fw_stage.c -o smartio_fw_stage.o
+
+          clang -c $COMMON $STAGE_FLAG \
+              plugin/smartio_bootstrap.c -o smartio_bootstrap.o
+
+          clang -c $COMMON $STAGE_FLAG \
+              plugin/smartio_proof.c -o smartio_proof.o
+
+          clang -c $COMMON $STAGE_FLAG -fobjc-arc \
+              -x objective-c plugin/smartio_sptm.m -o smartio_sptm.o
+
+          echo "=== Linking SPTM exploit dylib ==="
+          clang $ARCH -isysroot $SDK_PATH -dynamiclib \
+              -framework Foundation -framework IOSurface \
+              -undefined dynamic_lookup \
+              -install_name "@rpath/exploit" \
+              -o sptm_exploit \
+              smartio_sptm.o smartio_fw_stage.o smartio_bootstrap.o smartio_proof.o
+
+          echo "=== Packaging SmartIO-SPTM.bundle ==="
+          mkdir -p SmartIO-SPTM.bundle
+          cp sptm_exploit SmartIO-SPTM.bundle/exploit
+          cp plugin/SmartIO-SPTM.plist SmartIO-SPTM.bundle/Info.plist
+          ldid -S SmartIO-SPTM.bundle/exploit
+
+          echo "=== SmartIO-SPTM.bundle (SPTM stage=$SPTM_STAGE) complete ==="
+          file SmartIO-SPTM.bundle/exploit
+          ls -la SmartIO-SPTM.bundle/
 
       - name: Upload SmartIO.bundle
         uses: actions/upload-artifact@v4
@@ -73,7 +160,13 @@ jobs:
           name: SmartIO.bundle
           path: SmartIO.bundle/
 
-      - name: Download Dopamine IPA & inject plugin
+      - name: Upload SmartIO-SPTM.bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartIO-SPTM.bundle
+          path: SmartIO-SPTM.bundle/
+
+      - name: Download Dopamine IPA & inject plugins
         run: |
           echo "=== Downloading Dopamine IPA ==="
           DOPA_IPA_URL=""
@@ -92,40 +185,35 @@ jobs:
 
           echo "Downloading from: $DOPA_IPA_URL"
           curl -L --fail -o /tmp/Dopamine.ipa "$DOPA_IPA_URL" || {
-            echo "::warning::Could not download Dopamine IPA — SmartIO.bundle artifact is still available above"
-            echo "Manual injection: unzip Dopamine.ipa → copy SmartIO.bundle/ into Payload/Dopamine.app/Frameworks/SmartIO.bundle/ → re-zip as .ipa"
+            echo "::warning::Could not download Dopamine IPA — bundles are available as separate artifacts above"
+            echo "Manual: unzip IPA -> copy bundles into Payload/Dopamine.app/Frameworks/ -> re-zip"
             exit 0
           }
 
           if ! file /tmp/Dopamine.ipa | grep -q "Zip archive"; then
             echo "::warning::Downloaded file is not a valid IPA/ZIP"
-            echo "SmartIO.bundle artifact is still available — inject manually"
             exit 0
           fi
 
-          echo "=== Injecting bundles ==="
+          echo "=== Injecting all bundles ==="
           cd /tmp
           mkdir -p ipa_work && cd ipa_work
           unzip -q /tmp/Dopamine.ipa
 
           APP_DIR=$(find Payload -name "*.app" -maxdepth 1 | head -1)
           if [ -z "$APP_DIR" ]; then
-            echo "::warning::No .app found in IPA — inject manually"
+            echo "::warning::No .app found in IPA"
             exit 0
           fi
           echo "App: $APP_DIR"
 
-          EXPLOIT_DIR="$APP_DIR/Frameworks/SmartIO.bundle"
-          mkdir -p "$EXPLOIT_DIR"
-          cp -R $GITHUB_WORKSPACE/SmartIO.bundle/* "$EXPLOIT_DIR/"
-          echo "Injected SmartIO (Kernel) into: $EXPLOIT_DIR/"
-          ls -la "$EXPLOIT_DIR/"
-
-          DUMMY_DIR="$APP_DIR/Frameworks/DummyPPL.bundle"
-          mkdir -p "$DUMMY_DIR"
-          cp -R $GITHUB_WORKSPACE/DummyPPL.bundle/* "$DUMMY_DIR/"
-          echo "Injected DummyPPL (PPL) into: $DUMMY_DIR/"
-          ls -la "$DUMMY_DIR/"
+          for BUNDLE in SmartIO DummyPPL SmartIO-SPTM; do
+            DEST="$APP_DIR/Frameworks/$BUNDLE.bundle"
+            mkdir -p "$DEST"
+            cp -R $GITHUB_WORKSPACE/$BUNDLE.bundle/* "$DEST/"
+            echo "Injected $BUNDLE into $DEST/"
+            ls -la "$DEST/"
+          done
 
           zip -r -q /tmp/Dopamine_SmartIO.ipa Payload/
           echo "=== IPA ready: $(du -h /tmp/Dopamine_SmartIO.ipa | cut -f1) ==="
@@ -134,6 +222,6 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Dopamine-SmartIO
+          name: Dopamine-SmartIO-v14-stage${{ env.SPTM_STAGE }}
           path: /tmp/Dopamine_SmartIO.ipa
           if-no-files-found: warn
