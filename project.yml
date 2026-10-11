@@ -1,0 +1,40 @@
+name: SnowHaze
+options:
+  bundleIdPrefix: com.snowhaze
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5"
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    OTHER_CFLAGS: ["-DSMARTIO_MAX_STAGE=1"]
+
+targets:
+  SnowHaze:
+    type: application
+    platform: iOS
+    sources:
+      - path: app
+        excludes:
+          - "*.plist"
+          - "Resources/**"
+      - path: plugin/silentIO.m
+        buildPhase: sources
+    resources:
+      - path: app/Resources
+        optional: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.snowhaze.app
+        INFOPLIST_FILE: app/Info.plist
+        CODE_SIGN_ENTITLEMENTS: app/Entitlements.plist
+        SWIFT_OBJC_BRIDGING_HEADER: app/SnowHaze-Bridging-Header.h
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/plugin"
+          - "$(SRCROOT)/app"
