@@ -33,6 +33,7 @@ uint64_t shim_proc_find(pid_t pid);
 
 extern uint64_t g_physmap_offset;
 extern uint64_t g_kernel_slide_ext;
+extern uint64_t g_kernel_ttep;
 
 #ifdef __cplusplus
 }

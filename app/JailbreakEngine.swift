@@ -43,7 +43,12 @@ final class JailbreakEngine: ObservableObject {
 
         setStep(2, "Exploit", 0.3)
         let er = snow_run_exploit()
-        guard er == 0 else { return fail("Exploit failed (code \(er))") }
+        guard er == 0 else {
+            if er == -99 {
+                return fail("Exploit already ran — reboot to retry")
+            }
+            return fail("Exploit failed (code \(er))")
+        }
         setStep(2, "Exploit", 0.55)
 
         setStep(3, "Discover", 0.6)

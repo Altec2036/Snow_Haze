@@ -77,12 +77,9 @@ static int verify_carveout_at(uint64_t pa) {
 static uint64_t discover_carveout(void) {
     snow_log("=== SmartIO Carveout Discovery ===");
 
-    uint64_t kpmap = shim_kread_ptr(KSYM_KERNEL_PMAP + g_kernel_slide_ext);
-    if (!kpmap) { snow_log("FAIL: kernel_pmap null"); return 0; }
-
-    uint64_t ttep_pa = shim_kread64(kpmap + KOFF_PMAP_TTEP);
-    snow_log("ttep_pa = %llx", (unsigned long long)ttep_pa);
-    if (!ttep_pa) { snow_log("FAIL: ttep_pa zero"); return 0; }
+    uint64_t ttep_pa = g_kernel_ttep;
+    snow_log("ttep_pa = %llx (from physmap discovery)", (unsigned long long)ttep_pa);
+    if (!ttep_pa) { snow_log("FAIL: ttep_pa not set — physmap discovery failed?"); return 0; }
 
     uint64_t dram_base = ttep_pa & ~0x1FFFFFFFULL;
     uint64_t scan_start = (dram_base > 0x20000000ULL) ? dram_base - 0x20000000ULL : 0;
