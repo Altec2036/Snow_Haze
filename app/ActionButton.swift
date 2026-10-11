@@ -124,8 +124,13 @@ struct ActionButton: View {
         case .idle:
             LiquidFill(shape: AnyShape(Circle()))
         case .processing:
+            #if GLASS_EFFECT
             Color.clear
                 .glassEffect(.regular.tint(Theme.glassTint).interactive(), in: .circle)
+            #else
+            Color.clear
+                .background(.ultraThinMaterial, in: .circle)
+            #endif
         case .done:
             LiquidFill(shape: AnyShape(Circle()),
                        colors: [Color(hex: 0xFFF3F8), Theme.blush, Theme.blush],

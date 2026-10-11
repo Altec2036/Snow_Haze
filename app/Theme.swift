@@ -191,9 +191,14 @@ struct GlassCard: ViewModifier {
     var interactive = false
 
     func body(content: Content) -> some View {
+        #if GLASS_EFFECT
         content
             .glassEffect(interactive ? .regular.tint(tint).interactive() : .regular.tint(tint),
                          in: .rect(cornerRadius: radius, style: .continuous))
+        #else
+        content
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        #endif
     }
 }
 

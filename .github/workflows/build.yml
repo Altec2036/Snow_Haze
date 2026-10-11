@@ -38,11 +38,30 @@ jobs:
           echo "SPTM_STAGE=$STAGE" >> $GITHUB_ENV
           echo "Building Snow Haze with SMARTIO_MAX_STAGE=$STAGE"
 
+      - name: Detect SDK capabilities
+        run: |
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "SDK version: $SDK_VER"
+          MAJOR=$(echo "$SDK_VER" | cut -d. -f1)
+          if [ "$MAJOR" -ge 26 ]; then
+            echo "HAS_GLASS=1" >> $GITHUB_ENV
+            echo "DEPLOY_TARGET=26.0" >> $GITHUB_ENV
+          else
+            echo "HAS_GLASS=0" >> $GITHUB_ENV
+            echo "DEPLOY_TARGET=$SDK_VER" >> $GITHUB_ENV
+          fi
+
       - name: Generate Xcode project
         run: xcodegen generate
 
       - name: Build app
         run: |
+          GLASS_FLAGS=""
+          if [ "$HAS_GLASS" = "1" ]; then
+            GLASS_FLAGS='SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) GLASS_EFFECT'
+          else
+            GLASS_FLAGS='SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited)'
+          fi
           xcodebuild -project SnowHaze.xcodeproj \
               -scheme SnowHaze \
               -sdk iphoneos \
@@ -50,6 +69,8 @@ jobs:
               CODE_SIGN_IDENTITY="-" \
               CODE_SIGNING_ALLOWED=NO \
               OTHER_CFLAGS="\$(inherited) -DSMARTIO_MAX_STAGE=$SPTM_STAGE" \
+              IPHONEOS_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
+              $GLASS_FLAGS \
               ARCHS=arm64 \
               build \
               -derivedDataPath build
