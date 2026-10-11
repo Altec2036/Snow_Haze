@@ -68,9 +68,18 @@ static void snow_log_init_persist(void) {
         NSDocumentDirectory, NSUserDomainMask, YES);
     if (paths.count > 0) {
         NSString *logPath = [paths[0] stringByAppendingPathComponent:@"snow_log.txt"];
-        g_log_fd = open(logPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (g_log_fd >= 0)
+        g_log_fd = open(logPath.UTF8String, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (g_log_fd >= 0) {
             NSLog(@"[snow] log file: %@", logPath);
+            char marker[128];
+            NSString *ts = [NSDateFormatter localizedStringFromDate:[NSDate date]
+                            dateStyle:NSDateFormatterShortStyle
+                            timeStyle:NSDateFormatterMediumStyle];
+            snprintf(marker, sizeof(marker),
+                     "\n====== SESSION %s ======\n", ts.UTF8String);
+            write(g_log_fd, marker, strlen(marker));
+            fsync(g_log_fd);
+        }
     }
 
     g_udp_sock = socket(AF_INET, SOCK_DGRAM, 0);
@@ -448,7 +457,7 @@ static int g_exploit_done = 0;
 
 int snow_run_exploit(void) {
     snow_log("========================================");
-    snow_log("Snow Haze — Kernel Exploit (v20)");
+    snow_log("Snow Haze — Kernel Exploit (v21)");
     snow_log("========================================");
 
     if (g_exploit_done) {

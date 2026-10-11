@@ -28,6 +28,8 @@ targets:
     resources:
       - path: app/Resources
         optional: true
+    dependencies:
+      - framework: IOKit.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.snowhaze.app

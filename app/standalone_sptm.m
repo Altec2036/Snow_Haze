@@ -6,6 +6,7 @@
  */
 
 #import <Foundation/Foundation.h>
+#include <IOKit/IOKitLib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -72,9 +73,140 @@ static int verify_carveout_at(uint64_t pa) {
     return checks >= 2 ? 0 : -1;
 }
 
-/* ---- Carveout discovery ---- */
+/* ---- DeviceTree carveout discovery (zero kread64 calls) ---- */
+
+static uint64_t discover_carveout_dt(void) {
+    snow_log("=== DeviceTree Carveout Discovery ===");
+
+    io_registry_entry_t chosen = IORegistryEntryFromPath(
+        kIOMainPortDefault, "IODeviceTree:/chosen");
+    if (!chosen) {
+        snow_log("[DT] IODeviceTree:/chosen not found");
+        return 0;
+    }
+
+    /* Dump all property names under /chosen for diagnostics */
+    io_iterator_t iter = 0;
+    kern_return_t kr = IORegistryEntryCreateIterator(
+        chosen, "IODeviceTree", 0, &iter);
+    (void)kr;
+
+    CFMutableDictionaryRef props = NULL;
+    IORegistryEntryCreateCFProperties(chosen, &props, kCFAllocatorDefault, 0);
+    if (props) {
+        NSArray *keys = [(__bridge NSDictionary *)props allKeys];
+        snow_log("[DT] /chosen has %lu properties", (unsigned long)keys.count);
+        for (NSString *key in keys) {
+            if ([key rangeOfString:@"memory" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [key rangeOfString:@"carve"  options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [key rangeOfString:@"smart"  options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [key rangeOfString:@"sptm"   options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [key rangeOfString:@"firm"   options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [key rangeOfString:@"region" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                snow_log("[DT]   relevant key: %s", key.UTF8String);
+            }
+        }
+        CFRelease(props);
+    }
+
+    /* Try known property names for the carveout PA */
+    const char *candidates[] = {
+        "memory-map",
+        "smartio-firmware-region",
+        "sptm-firmware-region",
+        "firmware-carveout",
+        "smartio-carveout",
+        "carveout-memory-map",
+        NULL
+    };
+
+    for (int i = 0; candidates[i]; i++) {
+        CFTypeRef val = IORegistryEntryCreateCFProperty(
+            chosen, CFStringCreateWithCString(NULL, candidates[i], kCFStringEncodingUTF8),
+            kCFAllocatorDefault, 0);
+        if (!val) continue;
+
+        snow_log("[DT] found property: %s (type=%lu)",
+                 candidates[i], CFGetTypeID(val));
+
+        if (CFGetTypeID(val) == CFDataGetTypeID()) {
+            CFDataRef data = (CFDataRef)val;
+            CFIndex len = CFDataGetLength(data);
+            const uint8_t *bytes = CFDataGetBytePtr(data);
+            snow_log("[DT]   data len=%ld", (long)len);
+
+            /* memory-map entries are typically pairs of (addr, size) as 64-bit or 32-bit */
+            if (len >= 16) {
+                for (CFIndex off = 0; off + 16 <= len; off += 16) {
+                    uint64_t addr, size;
+                    memcpy(&addr, bytes + off, 8);
+                    memcpy(&size, bytes + off + 8, 8);
+                    snow_log("[DT]   entry@%ld: addr=%llx size=%llx",
+                             (long)off, (unsigned long long)addr,
+                             (unsigned long long)size);
+                    if (size == FW_CARVEOUT_MAP_SIZE ||
+                        (size >= 0x100000 && size <= 0x400000)) {
+                        snow_log("[DT] CANDIDATE: PA=%llx size=%llx",
+                                 (unsigned long long)addr,
+                                 (unsigned long long)size);
+                        CFRelease(val);
+                        IOObjectRelease(chosen);
+                        return addr;
+                    }
+                }
+            } else {
+                /* Might be a single PA */
+                uint64_t pa = 0;
+                memcpy(&pa, bytes, len > 8 ? 8 : len);
+                snow_log("[DT]   raw PA=%llx", (unsigned long long)pa);
+                if (pa > 0x100000000ULL) {
+                    CFRelease(val);
+                    IOObjectRelease(chosen);
+                    return pa;
+                }
+            }
+        }
+        CFRelease(val);
+    }
+
+    /* Also check /chosen/memory-map as a child node */
+    io_registry_entry_t mmap = 0;
+    IORegistryEntryGetChildEntry(chosen, "IODeviceTree", &mmap);
+    if (mmap) {
+        CFMutableDictionaryRef mp = NULL;
+        IORegistryEntryCreateCFProperties(mmap, &mp, kCFAllocatorDefault, 0);
+        if (mp) {
+            NSArray *mkeys = [(__bridge NSDictionary *)mp allKeys];
+            snow_log("[DT] /chosen child has %lu properties", (unsigned long)mkeys.count);
+            for (NSString *key in mkeys) {
+                snow_log("[DT]   child key: %s", key.UTF8String);
+            }
+            CFRelease(mp);
+        }
+        IOObjectRelease(mmap);
+    }
+
+    IOObjectRelease(chosen);
+    snow_log("[DT] no carveout found via DeviceTree");
+    return 0;
+}
+
+/* ---- Carveout discovery (physmap scan fallback) ---- */
 
 static uint64_t discover_carveout(void) {
+    /* Try DeviceTree first — zero kread64 calls */
+    uint64_t dt_pa = discover_carveout_dt();
+    if (dt_pa) {
+        snow_log("DeviceTree found carveout PA=%llx, verifying...",
+                 (unsigned long long)dt_pa);
+        if (verify_carveout_at(dt_pa) == 0) {
+            snow_log("CARVEOUT VERIFIED (DeviceTree): PA=%llx",
+                     (unsigned long long)dt_pa);
+            return dt_pa;
+        }
+        snow_log("DeviceTree PA failed verification, falling back to scan");
+    }
+
     snow_log("=== SmartIO Carveout Discovery ===");
 
     uint64_t ttep_pa = g_kernel_ttep;
