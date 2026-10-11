@@ -9,7 +9,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>org.opa334.dopamine.exploit.smartio-sptm</string>
 	<key>DPExploitType</key>
-	<string>SPTM</string>
+	<string>PPL</string>
 	<key>DPExploitFlavors</key>
 	<dict>
 		<key>default</key>
