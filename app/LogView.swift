@@ -5,6 +5,8 @@ struct LogView: View {
     @AppStorage(PrefKey.autoScroll) private var autoScroll = true
     @AppStorage(PrefKey.verboseLogs) private var verbose = false
 
+    @State private var copied = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -17,6 +19,17 @@ struct LogView: View {
                 Text("\(filtered.count) lines")
                     .font(.mono(11))
                     .foregroundStyle(Theme.muted)
+                Button {
+                    let text = filtered.map { $0.text }.joined(separator: "\n")
+                    UIPasteboard.general.string = text
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 13))
+                        .foregroundStyle(copied ? Theme.ok : Theme.muted)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

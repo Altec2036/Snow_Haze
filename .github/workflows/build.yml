@@ -51,6 +51,32 @@ jobs:
             echo "DEPLOY_TARGET=$SDK_VER" >> $GITHUB_ENV
           fi
 
+      - name: Generate app icon
+        run: |
+          python3 -c "
+          import struct, zlib
+          W = H = 1024
+          raw = bytearray()
+          for y in range(H):
+              raw.append(0)
+              t = 1.0 - y / (H - 1)
+              t2 = t * t
+              r = int(18 + (255 - 18) * t2)
+              g = int(8 + (90 - 8) * t * 0.7)
+              b = int(38 + (170 - 38) * t)
+              raw.extend(bytes([r, g, b]) * W)
+          compressed = zlib.compress(bytes(raw), 9)
+          def chunk(ct, data):
+              c = ct + data
+              return struct.pack('>I', len(data)) + c + struct.pack('>I', zlib.crc32(c) & 0xFFFFFFFF)
+          png = b'\x89PNG\r\n\x1a\n'
+          png += chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0))
+          png += chunk(b'IDAT', compressed)
+          png += chunk(b'IEND', b'')
+          open('app/Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png', 'wb').write(png)
+          print(f'Icon generated: {len(png)} bytes')
+          "
+
       - name: Generate Xcode project
         run: xcodegen generate
 
