@@ -402,7 +402,7 @@ static int g_exploit_done = 0;
 
 int snow_run_exploit(void) {
     snow_log("========================================");
-    snow_log("Snow Haze — Kernel Exploit (v18)");
+    snow_log("Snow Haze — Kernel Exploit (v19)");
     snow_log("========================================");
 
     if (g_exploit_done) {

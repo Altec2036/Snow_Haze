@@ -17,7 +17,7 @@
 #include "../plugin/smartio_stage.h"
 
 static uint64_t safe_kr64(uint64_t kva) {
-    if (kva < 0xfffffff000000000ULL || kva == 0) return 0;
+    if (kva == 0 || kva < 0xffffff8000000000ULL) return 0;
     return shim_kread64(kva);
 }
 
@@ -82,7 +82,7 @@ static uint64_t discover_carveout(void) {
     if (!ttep_pa) { snow_log("FAIL: ttep_pa not set — physmap discovery failed?"); return 0; }
 
     uint64_t dram_base = ttep_pa & ~0x1FFFFFFFULL;
-    uint64_t scan_start = (dram_base > 0x20000000ULL) ? dram_base - 0x20000000ULL : 0;
+    uint64_t scan_start = dram_base;
     uint64_t scan_end = dram_base + 0x40000000ULL;
     uint64_t step = FW_CARVEOUT_MAP_SIZE;
     uint64_t total = (scan_end - scan_start) / step;
@@ -97,7 +97,7 @@ static uint64_t discover_carveout(void) {
 
     for (uint64_t pa = scan_start; pa < scan_end && ncand < 32; pa += step) {
         uint64_t kva = shim_phystokv(pa + FW_PATCHBAY_VM);
-        if (kva < 0xfffffff000000000ULL) continue;
+        if (kva < 0xffffff8000000000ULL) continue;
 
         uint64_t tag_raw = safe_kr64(kva);
         scanned++;
@@ -131,7 +131,7 @@ static uint64_t discover_carveout(void) {
     for (uint64_t pa = ext_start; pa < ext_end; pa += step) {
         if (pa >= scan_start && pa < scan_end) continue;
         uint64_t kva = shim_phystokv(pa + FW_PATCHBAY_VM);
-        if (kva < 0xfffffff000000000ULL) continue;
+        if (kva < 0xffffff8000000000ULL) continue;
         uint64_t tag_raw = safe_kr64(kva);
         uint8_t b0 = tag_raw & 0xFF, b1 = (tag_raw >> 8) & 0xFF;
         if (b0 >= 'A' && b0 <= 'Z' && b1 >= 'A' && b1 <= 'z') {
