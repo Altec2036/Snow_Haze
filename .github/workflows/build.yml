@@ -56,11 +56,10 @@ jobs:
 
       - name: Build app
         run: |
-          GLASS_FLAGS=""
           if [ "$HAS_GLASS" = "1" ]; then
-            GLASS_FLAGS='SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) GLASS_EFFECT'
+            GLASS_CONDS="GLASS_EFFECT"
           else
-            GLASS_FLAGS='SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited)'
+            GLASS_CONDS=" "
           fi
           xcodebuild -project SnowHaze.xcodeproj \
               -scheme SnowHaze \
@@ -70,7 +69,7 @@ jobs:
               CODE_SIGNING_ALLOWED=NO \
               OTHER_CFLAGS="\$(inherited) -DSMARTIO_MAX_STAGE=$SPTM_STAGE" \
               IPHONEOS_DEPLOYMENT_TARGET="$DEPLOY_TARGET" \
-              $GLASS_FLAGS \
+              "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$GLASS_CONDS" \
               ARCHS=arm64 \
               build \
               -derivedDataPath build
