@@ -209,12 +209,12 @@ static int discover_physmap(void) {
         if (v < 0xFFFFFFE000000000ULL || v > 0xFFFFFFF800000000ULL) continue;
         if ((v & 0xFFF) != 0) continue;
 
-        /* Look ±8 slots for gPhysBase */
+        /* Look ±8 slots for gPhysBase (DRAM base, always very well aligned) */
         for (int d = -8; d <= 8; d++) {
             if (d == 0) continue;
             uint64_t nv = shim_kread64(a + d * 8);
             if (nv < dram_base || nv >= dram_base + 0x800000000ULL) continue;
-            if ((nv & 0xFFF) != 0) continue;
+            if ((nv & 0xFFFFFFF) != 0) continue; /* 256MB+ aligned */
 
             uint64_t off = v - nv;
             uint64_t test_kva = ttep_pa + off;
