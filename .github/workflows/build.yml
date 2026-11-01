@@ -120,7 +120,7 @@ jobs:
 
   # ── Plugin Bundles (for Dopamine injection, legacy) ─────────
   build-bundles:
-    runs-on: macos-14
+    runs-on: macos-15
 
     steps:
       - name: Checkout
