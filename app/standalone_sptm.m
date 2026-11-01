@@ -97,12 +97,6 @@ static uint64_t discover_carveout_dt(void) {
         return 0;
     }
 
-    /* Dump all property names under /chosen for diagnostics */
-    io_iterator_t iter = 0;
-    kern_return_t kr = IORegistryEntryCreateIterator(
-        chosen, "IODeviceTree", 0, &iter);
-    (void)kr;
-
     CFMutableDictionaryRef props = NULL;
     IORegistryEntryCreateCFProperties(chosen, &props, kCFAllocatorDefault, 0);
     if (props) {
