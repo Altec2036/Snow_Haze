@@ -213,6 +213,21 @@ uint64_t shim_proc_find(pid_t pid) {
 #define IS_KVA(x)       ((x) >= 0xfffffff000000000ULL)
 #define IS_DRAM_WIDE(x) ((x) >= 0x100000000ULL && (x) < 0x20000000000ULL)
 
+static int score_pair(uint64_t v, uint64_t p, uint64_t dram_base, uint64_t ttep_pa) {
+    int s = 0;
+    if (p && (p & ((1ULL << 40) - 1)) == 0) s += 25;
+    else if (p && (p & ((1ULL << 35) - 1)) == 0) s += 20;
+    else if (p && (p & ((1ULL << 30) - 1)) == 0) s += 15;
+    if (p == dram_base) s += 25;
+    if (v >= 0xffffffe000000000ULL && v < 0xffffffff00000000ULL) s += 20;
+    else if (v >= 0xffffffc000000000ULL) s += 10;
+    uint64_t off = v - p;
+    if ((off & 0xFFF) == 0 && off >= 0xffffffc000000000ULL) s += 15;
+    uint64_t tr = ttep_pa + off;
+    if (tr >= 0xffffffc000000000ULL) s += 15;
+    return s;
+}
+
 static int scan_for_physmap_globals(uint64_t lo, uint64_t hi,
                                     uint64_t dram_base, uint64_t ttep_pa,
                                     uint64_t *out_virt, uint64_t *out_phys)
@@ -220,6 +235,8 @@ static int scan_for_physmap_globals(uint64_t lo, uint64_t hi,
     uint64_t total = (hi - lo) / 8;
     uint64_t progress = 0;
     int candidates = 0;
+    int best_score = 0;
+    int best_confirmed = 0;
 
     #define SCAN_BLK 4
     uint64_t blk[SCAN_BLK];
@@ -259,29 +276,38 @@ static int scan_for_physmap_globals(uint64_t lo, uint64_t hi,
                 if (test_kva < 0xffffff8000000000ULL) continue;
 
                 candidates++;
-                if (nv == dram_base) {
+                int sc = score_pair(v, nv, dram_base, ttep_pa);
+
+                int pte_valid = 0;
+                if (sc >= 60) {
                     uint64_t pte = shim_kread64(test_kva);
                     uint64_t pte_pa = pte & 0x0000FFFFFFFFF000ULL;
-                    int valid = (pte & 3) && pte_pa >= dram_base &&
+                    pte_valid = (pte & 3) && pte_pa >= dram_base &&
                                 pte_pa < dram_base + 0x800000000ULL;
-                    snow_log("[shim]   BEST #%d @ %llx: gVirt=%llx gPhys=%llx off=%llx PTE=%llx %s",
+                    if (pte_valid) sc += 20;
+                    snow_log("[shim]   #%d @ %llx: V=%llx P=%llx score=%d PTE=%s",
                              candidates, (unsigned long long)addr,
                              (unsigned long long)v, (unsigned long long)nv,
-                             (unsigned long long)off, (unsigned long long)pte,
-                             valid ? "CONFIRMED" : "invalid");
+                             sc, pte_valid ? "OK" : "fail");
+                } else if (candidates <= 5) {
+                    snow_log("[shim]   #%d @ %llx: V=%llx P=%llx score=%d (low)",
+                             candidates, (unsigned long long)addr,
+                             (unsigned long long)v, (unsigned long long)nv, sc);
+                }
+
+                if (sc > best_score) {
+                    best_score = sc;
                     *out_virt = v;
                     *out_phys = nv;
-                    if (valid) return -1;
-                } else if (candidates <= 5) {
-                    snow_log("[shim]   cand #%d @ %llx: gVirt=%llx gPhys=%llx off=%llx",
-                             candidates, (unsigned long long)addr,
-                             (unsigned long long)v, (unsigned long long)nv,
-                             (unsigned long long)off);
+                    best_confirmed = pte_valid;
                 }
+
+                if (pte_valid && sc >= 100) return -1;
             }
         }
     }
     #undef SCAN_BLK
+    if (best_confirmed) return -1;
     return candidates;
 }
 
