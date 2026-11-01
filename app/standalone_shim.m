@@ -534,6 +534,17 @@ static int discover_physmap(void) {
                  scan_rc == -1 ? " (CONFIRMED)" : "");
     }
 
+    /* Save unconfirmed best as fallback before trying other strategies */
+    uint64_t fallback_virt = 0, fallback_phys = 0;
+    if (scan_rc > 0 && best_virt && scan_rc != -1) {
+        fallback_virt = best_virt;
+        fallback_phys = best_phys;
+        best_virt = 0;
+        best_phys = 0;
+        snow_log("[shim] S2a: saved unconfirmed fallback V=%llx P=%llx",
+                 (unsigned long long)fallback_virt, (unsigned long long)fallback_phys);
+    }
+
     /* ==== Strategy 2b: Scan DATA/BSS/COMMON (fallback) ==== */
     if (scan_rc != -1 && !best_virt) {
         uint64_t safe_lo = KC_DATA_VA + g_kernel_slide_ext;
@@ -639,6 +650,13 @@ static int discover_physmap(void) {
             }
         }
         snow_log("[shim] S3: not found in %d reads", tries);
+    }
+
+    if (!best_virt && fallback_virt) {
+        snow_log("[shim] No confirmed result — using unconfirmed fallback V=%llx P=%llx",
+                 (unsigned long long)fallback_virt, (unsigned long long)fallback_phys);
+        best_virt = fallback_virt;
+        best_phys = fallback_phys;
     }
 
     if (!best_virt) {
