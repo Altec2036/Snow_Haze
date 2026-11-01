@@ -109,64 +109,51 @@ static uint64_t discover_carveout_dt(void) {
         CFRelease(props);
     }
 
-    /* Try known property names for the carveout PA */
-    const char *candidates[] = {
-        "memory-map",
-        "smartio-firmware-region",
-        "sptm-firmware-region",
-        "firmware-carveout",
-        "smartio-carveout",
-        "carveout-memory-map",
-        NULL
-    };
+    /* Scan ALL CFData properties for (addr, size) pairs in DRAM range */
+    CFMutableDictionaryRef allprops = NULL;
+    IORegistryEntryCreateCFProperties(chosen, &allprops, kCFAllocatorDefault, 0);
+    if (allprops) {
+        NSDictionary *dict = (__bridge NSDictionary *)allprops;
+        CFTypeID dataTypeID = CFDataGetTypeID();
+        uint64_t best_pa = 0;
 
-    for (int i = 0; candidates[i]; i++) {
-        CFTypeRef val = IORegistryEntryCreateCFProperty(
-            chosen, CFStringCreateWithCString(NULL, candidates[i], kCFStringEncodingUTF8),
-            kCFAllocatorDefault, 0);
-        if (!val) continue;
+        for (NSString *key in dict) {
+            CFTypeRef val = (__bridge CFTypeRef)dict[key];
+            if (CFGetTypeID(val) != dataTypeID) continue;
 
-        snow_log("[DT] found property: %s (type=%lu)",
-                 candidates[i], CFGetTypeID(val));
-
-        if (CFGetTypeID(val) == CFDataGetTypeID()) {
             CFDataRef data = (CFDataRef)val;
             CFIndex len = CFDataGetLength(data);
-            const uint8_t *bytes = CFDataGetBytePtr(data);
-            snow_log("[DT]   data len=%ld", (long)len);
+            if (len < 16) continue;
 
-            /* memory-map entries are typically pairs of (addr, size) as 64-bit or 32-bit */
-            if (len >= 16) {
-                for (CFIndex off = 0; off + 16 <= len; off += 16) {
-                    uint64_t addr, size;
-                    memcpy(&addr, bytes + off, 8);
-                    memcpy(&size, bytes + off + 8, 8);
-                    snow_log("[DT]   entry@%ld: addr=%llx size=%llx",
-                             (long)off, (unsigned long long)addr,
-                             (unsigned long long)size);
-                    if (size == FW_CARVEOUT_MAP_SIZE ||
-                        (size >= 0x100000 && size <= 0x400000)) {
-                        snow_log("[DT] CANDIDATE: PA=%llx size=%llx",
-                                 (unsigned long long)addr,
-                                 (unsigned long long)size);
-                        CFRelease(val);
-                        IOObjectRelease(chosen);
-                        return addr;
-                    }
-                }
-            } else {
-                /* Might be a single PA */
-                uint64_t pa = 0;
-                memcpy(&pa, bytes, len > 8 ? 8 : len);
-                snow_log("[DT]   raw PA=%llx", (unsigned long long)pa);
-                if (pa > 0x100000000ULL) {
-                    CFRelease(val);
-                    IOObjectRelease(chosen);
-                    return pa;
+            const uint8_t *bytes = CFDataGetBytePtr(data);
+            for (CFIndex off = 0; off + 16 <= len; off += 16) {
+                uint64_t addr, size;
+                memcpy(&addr, bytes + off, 8);
+                memcpy(&size, bytes + off + 8, 8);
+
+                if (addr < 0x100000000ULL || addr >= 0x20000000000ULL) continue;
+                if (size < 0x100000 || size > 0x10000000) continue;
+
+                snow_log("[DT] %s @%ld: addr=%llx size=%llx",
+                         key.UTF8String, (long)off,
+                         (unsigned long long)addr, (unsigned long long)size);
+
+                if (size == FW_CARVEOUT_MAP_SIZE ||
+                    (size >= 0x100000 && size <= 0x400000)) {
+                    snow_log("[DT] CANDIDATE: PA=%llx size=%llx (from %s)",
+                             (unsigned long long)addr,
+                             (unsigned long long)size,
+                             key.UTF8String);
+                    best_pa = addr;
                 }
             }
         }
-        CFRelease(val);
+        CFRelease(allprops);
+
+        if (best_pa) {
+            IOObjectRelease(chosen);
+            return best_pa;
+        }
     }
 
     /* Also check /chosen/memory-map as a child node */

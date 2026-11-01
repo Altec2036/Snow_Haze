@@ -49,6 +49,26 @@ uint64_t g_physmap_offset = 0;
 uint64_t g_kernel_slide_ext = 0;
 uint64_t g_kernel_ttep = 0;
 
+/* ---- Rate limiter for kread64 ---- */
+
+static uint32_t g_kread_count = 0;
+static uint32_t g_kread_limit = 10000;
+static uint8_t  g_kread_warned = 0;
+
+uint32_t snow_reads_remaining(void) {
+    return g_kread_count >= g_kread_limit ? 0 : g_kread_limit - g_kread_count;
+}
+
+void snow_set_read_limit(uint32_t n) {
+    g_kread_limit = n;
+    g_kread_warned = 0;
+}
+
+void snow_reset_read_count(void) {
+    g_kread_count = 0;
+    g_kread_warned = 0;
+}
+
 /* silentIO.m entry point */
 extern int exploit_init(const char *flavor);
 
@@ -124,6 +144,21 @@ void snow_log(const char *fmt, ...) {
 uint64_t shim_kread64(uint64_t kva) {
     if (!gPrimitives.kreadbuf) return 0;
     if (kva < 0xffffffc000000000ULL && kva != 0) return 0;
+    if (g_kread_count >= g_kread_limit) return 0;
+
+    g_kread_count++;
+
+    static const uint32_t thresholds[] = {25, 50, 75, 90};
+    for (int i = 0; i < 4; i++) {
+        uint8_t bit = (uint8_t)(1u << i);
+        if (g_kread_warned & bit) continue;
+        if ((uint64_t)g_kread_count * 100 >= (uint64_t)g_kread_limit * thresholds[i]) {
+            g_kread_warned |= bit;
+            snow_log("[rate] %u%% of read limit (%u/%u)",
+                     thresholds[i], g_kread_count, g_kread_limit);
+        }
+    }
+
     uint64_t val = 0;
     gPrimitives.kreadbuf(kva, &val, 8);
     return val;
@@ -510,6 +545,21 @@ bool snow_check_device(char *out_info, int out_len) {
     return ok;
 }
 
+/* ---- Run summary ---- */
+
+static void write_run_summary(const char *result, uint64_t found_value) {
+    if (g_log_fd < 0) return;
+    char line[256];
+    int len = snprintf(line, sizeof(line),
+        "[summary] reads=%u budget=%u result=%s value=0x%llx\n",
+        g_kread_count, g_kread_limit, result ? result : "unknown",
+        (unsigned long long)found_value);
+    if (len > 0) {
+        write(g_log_fd, line, (size_t)len);
+        fsync(g_log_fd);
+    }
+}
+
 /* ---- Exploit wrapper ---- */
 
 static int g_exploit_done = 0;
@@ -542,10 +592,12 @@ int snow_run_exploit(void) {
     if (r != 0) {
         snow_log("[exploit] physmap discovery failed: %d", r);
         snow_log("[exploit] cpu_ttep = %llx", (unsigned long long)g_kernel_ttep);
+        write_run_summary("fail", 0);
         return r;
     }
 
     snow_log("[exploit] kernel r/w + physmap ready");
+    write_run_summary("ok", g_physmap_offset);
     return 0;
 }
 

@@ -35,6 +35,10 @@ extern uint64_t g_physmap_offset;
 extern uint64_t g_kernel_slide_ext;
 extern uint64_t g_kernel_ttep;
 
+uint32_t snow_reads_remaining(void);
+void     snow_set_read_limit(uint32_t n);
+void     snow_reset_read_count(void);
+
 #ifdef __cplusplus
 }
 #endif
