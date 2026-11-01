@@ -165,7 +165,7 @@ uint64_t shim_kread64(uint64_t kva) {
     return val;
 }
 
-static int shim_kreadbuf(uint64_t kva, void *buf, size_t size) {
+int shim_kreadbuf(uint64_t kva, void *buf, size_t size) {
     if (!gPrimitives.kreadbuf) return -1;
     if (kva < 0xffffffc000000000ULL && kva != 0) return -1;
     if (g_kread_count >= g_kread_limit) return -1;

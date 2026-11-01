@@ -26,6 +26,7 @@ int  snow_run_sptm_probe(void);
 bool snow_check_device(char *out_info, int out_len);
 
 uint64_t shim_kread64(uint64_t kva);
+int      shim_kreadbuf(uint64_t kva, void *buf, size_t size);
 void     shim_kwrite64(uint64_t kva, uint64_t val);
 uint64_t shim_kread_ptr(uint64_t kva);
 uint64_t shim_phystokv(uint64_t pa);

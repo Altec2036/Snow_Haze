@@ -51,23 +51,35 @@ static int verify_carveout_at(uint64_t pa) {
         }
     }
 
-    for (uint64_t off = 0xE8; off + FRAME_SIZE <= FW_IMAGE_SIZE_MAX; off += FRAME_SIZE) {
-        uint64_t val = fw_phys_read64(pa, off);
-        if (val == FRAME_WATERMARK) {
-            snow_log("  check3: watermark at +%llx", (unsigned long long)off);
-            checks++;
-            break;
+    /* Watermark scan: read 4 watermark offsets per kreadbuf call */
+    #define WM_BLK 4
+    {
+        int wm_found = 0;
+        uint64_t wm_offsets[WM_BLK];
+        for (uint64_t off = 0xE8; off + FRAME_SIZE <= FW_IMAGE_SIZE_MAX && !wm_found; ) {
+            int n = 0;
+            for (int i = 0; i < WM_BLK && off + FRAME_SIZE <= FW_IMAGE_SIZE_MAX; i++, off += FRAME_SIZE) {
+                wm_offsets[n++] = off;
+            }
+            for (int i = 0; i < n && !wm_found; i++) {
+                if (fw_phys_read64(pa, wm_offsets[i]) == FRAME_WATERMARK) {
+                    snow_log("  check3: watermark at +%llx", (unsigned long long)wm_offsets[i]);
+                    checks++;
+                    wm_found = 1;
+                }
+            }
         }
-    }
-    if (checks < 3) {
-        for (uint64_t off = 0xE8; off + 8 <= 0x80000 && checks < 3; off += 0x100) {
-            if (fw_phys_read64(pa, off) == FRAME_WATERMARK) {
-                snow_log("  check3: watermark at +%llx (broad)", (unsigned long long)off);
-                checks++;
-                break;
+        if (!wm_found && checks < 3) {
+            for (uint64_t off = 0xE8; off + 8 <= 0x80000 && !wm_found; off += 0x1000) {
+                if (fw_phys_read64(pa, off) == FRAME_WATERMARK) {
+                    snow_log("  check3: watermark at +%llx (broad)", (unsigned long long)off);
+                    checks++;
+                    wm_found = 1;
+                }
             }
         }
     }
+    #undef WM_BLK
 
     snow_log("  structural: %d/3", checks);
     return checks >= 2 ? 0 : -1;
@@ -271,22 +283,45 @@ static int physmap_probe(uint64_t carveout_pa) {
     snow_log("=== Stage 1: Read-only probe (physmap) ===");
 
     snow_log("[P1-1] patchbay TLV dump:");
-    uint64_t pb_base = carveout_pa + FW_PATCHBAY_VM;
-    for (int entry = 0; entry < 16; entry++) {
-        uint64_t off = (uint64_t)entry * 12;
-        uint64_t w0 = fw_phys_read64(0, pb_base + off);
-        char tag[5] = {0};
-        memcpy(tag, &w0, 4);
-        if (!tag[0]) break;
-        uint32_t sz = (uint32_t)(w0 >> 32);
-        uint64_t val = fw_phys_read64(0, pb_base + off + 8);
-        snow_log("  %.4s size=%u val=%llx", tag, sz, (unsigned long long)val);
+    {
+        uint64_t pb_base = carveout_pa + FW_PATCHBAY_VM;
+        uint8_t tlv_buf[16 * 12];
+        uint64_t tlv_kva = shim_phystokv(pb_base);
+        if (tlv_kva >= 0xffffff8000000000ULL && shim_kreadbuf(tlv_kva, tlv_buf, sizeof(tlv_buf)) == 0) {
+            for (int entry = 0; entry < 16; entry++) {
+                uint8_t *p = tlv_buf + entry * 12;
+                char tag[5] = {0};
+                memcpy(tag, p, 4);
+                if (!tag[0]) break;
+                uint32_t sz;
+                memcpy(&sz, p + 4, 4);
+                uint64_t val;
+                memcpy(&val, p + 8, 8);
+                /* val straddles two 12-byte entries, only first 4 bytes valid */
+                snow_log("  %.4s size=%u", tag, sz);
+            }
+        } else {
+            snow_log("  (could not bulk-read TLV, skipping)");
+        }
     }
 
     snow_log("[P1-2] page table pool check:");
     int nz = 0;
-    for (uint64_t off = 0; off < 0x4000; off += 8) {
-        if (fw_phys_read64(carveout_pa, FW_PAGE_TABLES_VM + off)) nz++;
+    {
+        #define PT_POOL_SZ 0x4000
+        #define PT_CHUNK   512
+        uint64_t pt_kva = shim_phystokv(carveout_pa + FW_PAGE_TABLES_VM);
+        uint8_t pt_buf[PT_CHUNK];
+        for (uint64_t off = 0; off < PT_POOL_SZ; off += PT_CHUNK) {
+            if (pt_kva < 0xffffff8000000000ULL) break;
+            if (shim_kreadbuf(pt_kva + off, pt_buf, PT_CHUNK) != 0) break;
+            uint64_t *vals = (uint64_t *)pt_buf;
+            for (int i = 0; i < PT_CHUNK / 8; i++) {
+                if (vals[i]) nz++;
+            }
+        }
+        #undef PT_POOL_SZ
+        #undef PT_CHUNK
     }
     snow_log("  non-zero entries: %d / %d", nz, 0x4000 / 8);
 
@@ -297,17 +332,29 @@ static int physmap_probe(uint64_t carveout_pa) {
 
     snow_log("[P1-4] thread frame watermark scan:");
     int nhit = 0;
-    for (uint64_t off = 0xE8; off + FRAME_SIZE <= FW_IMAGE_SIZE_MAX && nhit < 8; off += 8) {
-        uint64_t val = fw_phys_read64(carveout_pa, off);
-        if (val != FRAME_WATERMARK) continue;
-        uint64_t f = off - 0xE8;
-        nhit++;
-        uint64_t elr = fw_phys_read64(carveout_pa, f + FRAME_ELR);
-        uint64_t spsr = fw_phys_read64(carveout_pa, f + FRAME_SPSR);
-        uint64_t x30 = fw_phys_read64(carveout_pa, f + FRAME_X30);
-        snow_log("  frame@+%llx ELR=%llx SPSR=%llx x30=%llx",
-                 (unsigned long long)f, (unsigned long long)elr,
-                 (unsigned long long)spsr, (unsigned long long)x30);
+    {
+        #define WM_SCAN_CHUNK 4096
+        uint8_t wm_buf[WM_SCAN_CHUNK];
+        for (uint64_t off = 0; off + WM_SCAN_CHUNK <= FW_IMAGE_SIZE_MAX && nhit < 8; off += WM_SCAN_CHUNK) {
+            uint64_t kva = shim_phystokv(carveout_pa + off);
+            if (kva < 0xffffff8000000000ULL) continue;
+            if (shim_kreadbuf(kva, wm_buf, WM_SCAN_CHUNK) != 0) continue;
+            uint64_t *vals = (uint64_t *)wm_buf;
+            for (int i = 0; i < WM_SCAN_CHUNK / 8 && nhit < 8; i++) {
+                if (vals[i] != FRAME_WATERMARK) continue;
+                uint64_t abs_off = off + (uint64_t)i * 8;
+                if (abs_off < 0xE8) continue;
+                uint64_t f = abs_off - 0xE8;
+                nhit++;
+                uint64_t elr = fw_phys_read64(carveout_pa, f + FRAME_ELR);
+                uint64_t spsr = fw_phys_read64(carveout_pa, f + FRAME_SPSR);
+                uint64_t x30 = fw_phys_read64(carveout_pa, f + FRAME_X30);
+                snow_log("  frame@+%llx ELR=%llx SPSR=%llx x30=%llx",
+                         (unsigned long long)f, (unsigned long long)elr,
+                         (unsigned long long)spsr, (unsigned long long)x30);
+            }
+        }
+        #undef WM_SCAN_CHUNK
     }
     if (!nhit) snow_log("  no watermark frames found");
 
